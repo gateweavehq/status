@@ -13,6 +13,8 @@ database to look after. Add your services to `wrangler.jsonc` and deploy.
 See it live: [status.gateweave.com](https://status.gateweave.com), Gateweave Cloud's own page,
 which runs this code.
 
+![Gateweave Status showing eight services and their check history](docs/status-page.png)
+
 - **A check** fetches a service's URL and expects a status (200 by default) within 10 seconds, and,
   where set, a piece of text in the body. A redirect counts as an answer, not something to follow.
   A failed check is tried once more after two seconds, so one dropped request is not an outage.

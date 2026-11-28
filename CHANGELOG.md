@@ -1,9 +1,11 @@
 # Changelog
 
 Notable changes to Gateweave Status, newest first. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). There are no tagged releases yet.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.0] - 2026-11-28
+
+The first public release.
 
 ### Changed
 
@@ -29,3 +31,5 @@ Notable changes to Gateweave Status, newest first. The format follows
   15 minutes for error spikes.
 - **Track issues.** Incidents are filed in the configured workspace and the service's team, with
   an end comment when they recover.
+- **Manual entries.** The signed `/api/manual` endpoint records manual incidents and maintenance
+  windows; manual incidents alert as incidents do, and the page and API show both.

@@ -791,6 +791,9 @@ describe("the error watch", () => {
 		state.refuse = false;
 		expect((await watch(Q + WINDOW_MS)).alerted).toEqual(["http:track.test"]);
 		expect(sent).toHaveLength(1);
+		expect(await rows("SELECT key, sent_at FROM error_alert")).toEqual([
+			{ key: "http:track.test", sent_at: Q + WINDOW_MS },
+		]);
 	});
 });
 

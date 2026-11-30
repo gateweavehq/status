@@ -509,11 +509,65 @@ describe("the error watch", () => {
 			zone: "00000000000000000000000000000002",
 			start: new Date(Q - LAG_MS - 2 * WINDOW_MS).toISOString(),
 			end: new Date(Q - LAG_MS).toISOString(),
-			hosts: ["track.test", "site.test"],
+			hosts: [
+				"track.test",
+				"track.test:80",
+				"track.test:443",
+				"site.test",
+				"site.test:80",
+				"site.test:443",
+			],
 			scripts: ["track-worker"],
 		});
 		expect(last.body.query).toContain("scriptName_in: $scripts");
 		expect(last.body.query).toContain("clientRequestHTTPHost_in: $hosts");
+	});
+
+	it("omits the host or script analytics query when that half is not configured", async () => {
+		const readLast = async () =>
+			(await control(`/__last?url=${encodeURIComponent(GRAPHQL)}`)).json<{
+				body: { query: string; variables: Record<string, unknown> };
+			}>();
+		const account = "0".repeat(32);
+		const zone = "1".repeat(32);
+
+		await analytics({});
+		expect(
+			await watchErrors(
+				{
+					...watchEnv(),
+					ERROR_WATCH: JSON.stringify({ account, zone, hosts: ["track.test"] }),
+				},
+				Q,
+				async () => {},
+			),
+		).toMatchObject({ ran: true });
+		let last = await readLast();
+		expect(last.body.query).toContain("clientRequestHTTPHost_in: $hosts");
+		expect(last.body.query).not.toContain("scriptName_in");
+		expect(last.body.query).not.toContain("$account");
+		expect(last.body.variables).not.toHaveProperty("account");
+		expect(last.body.variables).not.toHaveProperty("scripts");
+		expect(last.body.variables.hosts).toEqual(["track.test", "track.test:80", "track.test:443"]);
+
+		await analytics({});
+		expect(
+			await watchErrors(
+				{
+					...watchEnv(),
+					ERROR_WATCH: JSON.stringify({ account, zone, scripts: ["track-worker"] }),
+				},
+				Q,
+				async () => {},
+			),
+		).toMatchObject({ ran: true });
+		last = await readLast();
+		expect(last.body.query).toContain("scriptName_in: $scripts");
+		expect(last.body.query).not.toContain("clientRequestHTTPHost_in");
+		expect(last.body.query).not.toContain("$zone");
+		expect(last.body.variables).not.toHaveProperty("zone");
+		expect(last.body.variables).not.toHaveProperty("hosts");
+		expect(last.body.variables.scripts).toEqual(["track-worker"]);
 	});
 
 	it("doesn't run without its token", async () => {

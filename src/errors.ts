@@ -588,7 +588,8 @@ export async function watchErrors(
 		db
 			.prepare(
 				`INSERT INTO error_alert (key, window_end, errors, total, text, sent_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-					ON CONFLICT DO NOTHING`,
+					ON CONFLICT (key, window_end) DO UPDATE SET
+					sent_at = COALESCE(error_alert.sent_at, excluded.sent_at)`,
 			)
 			.bind(
 				finding.key,

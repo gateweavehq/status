@@ -501,7 +501,7 @@ describe("the error watch", () => {
 		expect(await watch(Q)).toEqual({ ran: true, findings: [], alerted: [] });
 		const last = await (await control(`/__last?url=${encodeURIComponent(GRAPHQL)}`)).json<{
 			authorization: string;
-			body: { variables: Record<string, string> };
+			body: { query: string; variables: Record<string, unknown> };
 		}>();
 		expect(last.authorization).toBe("Bearer analytics-token");
 		expect(last.body.variables).toEqual({
@@ -509,7 +509,11 @@ describe("the error watch", () => {
 			zone: "00000000000000000000000000000002",
 			start: new Date(Q - LAG_MS - 2 * WINDOW_MS).toISOString(),
 			end: new Date(Q - LAG_MS).toISOString(),
+			hosts: ["track.test", "site.test"],
+			scripts: ["track-worker"],
 		});
+		expect(last.body.query).toContain("scriptName_in: $scripts");
+		expect(last.body.query).toContain("clientRequestHTTPHost_in: $hosts");
 	});
 
 	it("doesn't run without its token", async () => {
@@ -530,6 +534,10 @@ describe("the error watch", () => {
 		});
 		const report = await watch(Q);
 		expect(report.findings.map((f) => f.key)).toEqual(["http:track.test"]);
+		expect(await rows("SELECT DISTINCT name FROM error_watch_bucket ORDER BY name")).toEqual([
+			{ name: "site.test" },
+			{ name: "track.test" },
+		]);
 		expect(sent).toEqual([
 			{
 				subject: "Errors on track.test",
@@ -781,6 +789,74 @@ describe("the error watch", () => {
 			["worker-errors:track-worker", 12, 112],
 		]);
 		expect(sent).toHaveLength(1);
+	});
+
+	it("dedupes one key when late and current windows both cross the line", async () => {
+		const { sent, watch } = watcher();
+		const row = (minute: number) => ({
+			dimensions: {
+				scriptName: "track-worker",
+				status: "scriptThrewException",
+				datetimeMinute: new Date(minute).toISOString(),
+			},
+			sum: { requests: 12, errors: 12 },
+		});
+		const data = {
+			viewer: {
+				accounts: [
+					{
+						workersInvocationsAdaptive: [
+							row(Q - LAG_MS - MINUTE),
+							row(Q + WINDOW_MS - LAG_MS - MINUTE),
+						],
+						durableObjectsInvocationsAdaptiveGroups: [],
+					},
+				],
+				zones: [{ all: [], failed: [] }],
+			},
+		};
+		await answer(GRAPHQL, { body: JSON.stringify({ data, errors: null }) });
+		const report = await watch(Q + WINDOW_MS);
+		expect(report.findings.map((finding) => finding.key)).toEqual([
+			"worker-errors:track-worker",
+			"worker-errors:track-worker",
+		]);
+		expect(report.alerted).toEqual(["worker-errors:track-worker"]);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.subject).toBe("Errors on track-worker");
+		expect(sent[0]?.text.match(/scriptThrewException ×12/g)).toHaveLength(1);
+		expect(await rows("SELECT key, sent_at FROM error_alert ORDER BY window_end")).toEqual([
+			{ key: "worker-errors:track-worker", sent_at: Q + WINDOW_MS },
+			{ key: "worker-errors:track-worker", sent_at: null },
+		]);
+	});
+
+	it("refuses a full analytics page instead of trusting cut-off rows", async () => {
+		const { sent, watch } = watcher();
+		const minute = new Date(Q - LAG_MS - MINUTE).toISOString();
+		const full = Array.from({ length: 1000 }, () => ({
+			dimensions: {
+				scriptName: "track-worker",
+				status: "success",
+				datetimeMinute: minute,
+			},
+			sum: { requests: 1, errors: 0 },
+		}));
+		const data = {
+			viewer: {
+				accounts: [
+					{
+						workersInvocationsAdaptive: full,
+						durableObjectsInvocationsAdaptiveGroups: [],
+					},
+				],
+				zones: [{ all: [], failed: [] }],
+			},
+		};
+		await answer(GRAPHQL, { body: JSON.stringify({ data, errors: null }) });
+		const report = await watch(Q);
+		expect(report.findings.map((finding) => finding.key)).toEqual(["watch"]);
+		expect(sent[0]?.text).toContain("1000-row limit");
 	});
 
 	it("tries again on the next quarter hour when the alert couldn't go", async () => {

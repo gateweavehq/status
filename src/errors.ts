@@ -29,6 +29,8 @@ export const LAG_MS = 2 * MINUTE;
 export const QUIET_MS = 6 * HOUR;
 /** Kept for a look back at what alerted. */
 const KEEP_MS = 90 * 24 * HOUR;
+/** Every analytics list is read with this limit; a full answer may have been cut off. */
+const GRAPHQL_LIMIT = 1000;
 
 const ID = /^[0-9a-f]{32}$/;
 const HOST = /^[a-z0-9.-]{1,253}$/;
@@ -113,29 +115,47 @@ export interface Finding {
 	windowEnd: number;
 }
 
-const QUERY = `query ErrorWatch($account: String!, $zone: String!, $start: Time!, $end: Time!) {
+const QUERY = `query ErrorWatch(
+	$account: String!
+	$zone: String!
+	$start: Time!
+	$end: Time!
+	$hosts: [String!]
+	$scripts: [String!]
+) {
 	viewer {
 		accounts(filter: { accountTag: $account }) {
-			workersInvocationsAdaptive(limit: 1000, filter: { datetime_geq: $start, datetime_lt: $end }) {
+			workersInvocationsAdaptive(
+				limit: ${GRAPHQL_LIMIT}
+				filter: { datetime_geq: $start, datetime_lt: $end, scriptName_in: $scripts }
+			) {
 				dimensions { scriptName status datetimeMinute }
 				sum { requests errors }
 			}
 			durableObjectsInvocationsAdaptiveGroups(
-				limit: 1000
-				filter: { datetime_geq: $start, datetime_lt: $end }
+				limit: ${GRAPHQL_LIMIT}
+				filter: { datetime_geq: $start, datetime_lt: $end, scriptName_in: $scripts }
 			) {
 				dimensions { scriptName status datetimeMinute }
 				sum { requests errors }
 			}
 		}
 		zones(filter: { zoneTag: $zone }) {
-			all: httpRequestsAdaptiveGroups(limit: 1000, filter: { datetime_geq: $start, datetime_lt: $end }) {
+			all: httpRequestsAdaptiveGroups(
+				limit: ${GRAPHQL_LIMIT}
+				filter: { datetime_geq: $start, datetime_lt: $end, clientRequestHTTPHost_in: $hosts }
+			) {
 				count
 				dimensions { clientRequestHTTPHost datetimeMinute }
 			}
 			failed: httpRequestsAdaptiveGroups(
-				limit: 1000
-				filter: { datetime_geq: $start, datetime_lt: $end, edgeResponseStatus_geq: 500 }
+				limit: ${GRAPHQL_LIMIT}
+				filter: {
+					datetime_geq: $start
+					datetime_lt: $end
+					edgeResponseStatus_geq: 500
+					clientRequestHTTPHost_in: $hosts
+				}
 			) {
 				count
 				dimensions { clientRequestHTTPHost edgeResponseStatus datetimeMinute }
@@ -234,7 +254,7 @@ function minuteOf(text: string): number {
 }
 
 /** Normalizes the analytics answer into minute buckets, merging ports on HTTP hostnames. */
-function bucketsOf(answer: Answer): Bucket[] {
+function bucketsOf(answer: Answer, watch: ErrorWatch): Bucket[] {
 	const rows = new Map<string, Bucket>();
 	const add = (row: Bucket) => {
 		const key = bucketKey(row);
@@ -248,11 +268,14 @@ function bucketsOf(answer: Answer): Bucket[] {
 	};
 	const viewer = answer.data?.viewer;
 	const account = viewer?.accounts?.[0];
+	const scripts = new Set(watch.scripts);
+	const hosts = new Set(watch.hosts);
 	for (const [kind, list] of [
 		["worker", account?.workersInvocationsAdaptive ?? []],
 		["objects", account?.durableObjectsInvocationsAdaptiveGroups ?? []],
 	] as const) {
 		for (const row of list) {
+			if (!scripts.has(row.dimensions.scriptName)) continue;
 			add({
 				bucketStart: minuteOf(row.dimensions.datetimeMinute),
 				kind,
@@ -265,6 +288,7 @@ function bucketsOf(answer: Answer): Bucket[] {
 	}
 	const zone = viewer?.zones?.[0];
 	for (const row of zone?.all ?? []) {
+		if (!hosts.has(hostOf(row.dimensions.clientRequestHTTPHost))) continue;
 		add({
 			bucketStart: minuteOf(row.dimensions.datetimeMinute),
 			kind: "http-all",
@@ -275,6 +299,7 @@ function bucketsOf(answer: Answer): Bucket[] {
 		});
 	}
 	for (const row of zone?.failed ?? []) {
+		if (!hosts.has(hostOf(row.dimensions.clientRequestHTTPHost))) continue;
 		add({
 			bucketStart: minuteOf(row.dimensions.datetimeMinute),
 			kind: "http-failed",
@@ -307,6 +332,8 @@ async function readBuckets(
 					zone: watch.zone,
 					start: new Date(start).toISOString(),
 					end: new Date(end).toISOString(),
+					hosts: watch.hosts,
+					scripts: watch.scripts,
 				},
 			}),
 			signal: AbortSignal.timeout(20_000),
@@ -325,7 +352,20 @@ async function readBuckets(
 		const message = String(answer.errors[0]?.message ?? "").slice(0, 200);
 		throw new WatchError(`The analytics API refused the query: ${message}`);
 	}
-	return bucketsOf(answer);
+	const viewer = answer.data?.viewer;
+	const account = viewer?.accounts?.[0];
+	const zone = viewer?.zones?.[0];
+	if (
+		[
+			account?.workersInvocationsAdaptive,
+			account?.durableObjectsInvocationsAdaptiveGroups,
+			zone?.all,
+			zone?.failed,
+		].some((rows) => rows?.length === GRAPHQL_LIMIT)
+	) {
+		throw new WatchError(`The analytics answer reached its ${GRAPHQL_LIMIT}-row limit.`);
+	}
+	return bucketsOf(answer, watch);
 }
 
 interface StoredBucket {
@@ -485,6 +525,16 @@ function findingsInWindow(
 	return findings;
 }
 
+/** The first finding for each key: one incident-start can cross two overlapping windows. */
+function firstPerKey(findings: Finding[]): Finding[] {
+	const seen = new Set<string>();
+	return findings.filter((finding) => {
+		if (seen.has(finding.key)) return false;
+		seen.add(finding.key);
+		return true;
+	});
+}
+
 export interface WatchEnv {
 	DB: D1Database;
 	ERROR_WATCH?: unknown;
@@ -556,7 +606,7 @@ export async function watchErrors(
 				.all<{ key: string }>()
 		).results.map((row) => row.key),
 	);
-	const due = findings.filter((finding) => !recent.has(finding.key));
+	const due = firstPerKey(findings.filter((finding) => !recent.has(finding.key)));
 	let sentAt: number | null = null;
 	const first = due[0];
 	if (first) {

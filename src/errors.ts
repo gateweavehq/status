@@ -21,6 +21,8 @@ export interface ErrorWatch {
 }
 
 export const WINDOW_MS = 15 * MINUTE;
+/** How much of the previous window is read again on the next run, for analytics that arrive late. */
+export const OVERLAP_MS = WINDOW_MS;
 /** Analytics take a minute or two to arrive, so a window ends this long before the check. */
 export const LAG_MS = 2 * MINUTE;
 /** The same type of finding for a service alerts again after this long at the earliest. */
@@ -107,41 +109,43 @@ export interface Finding {
 	text: string;
 	errors: number;
 	total: number;
+	/** The end of the fifteen-minute window these counts belong to. */
+	windowEnd: number;
 }
 
 const QUERY = `query ErrorWatch($account: String!, $zone: String!, $start: Time!, $end: Time!) {
 	viewer {
 		accounts(filter: { accountTag: $account }) {
 			workersInvocationsAdaptive(limit: 1000, filter: { datetime_geq: $start, datetime_lt: $end }) {
-				dimensions { scriptName status }
+				dimensions { scriptName status datetimeMinute }
 				sum { requests errors }
 			}
 			durableObjectsInvocationsAdaptiveGroups(
 				limit: 1000
 				filter: { datetime_geq: $start, datetime_lt: $end }
 			) {
-				dimensions { scriptName status }
+				dimensions { scriptName status datetimeMinute }
 				sum { requests errors }
 			}
 		}
 		zones(filter: { zoneTag: $zone }) {
 			all: httpRequestsAdaptiveGroups(limit: 1000, filter: { datetime_geq: $start, datetime_lt: $end }) {
 				count
-				dimensions { clientRequestHTTPHost }
+				dimensions { clientRequestHTTPHost datetimeMinute }
 			}
 			failed: httpRequestsAdaptiveGroups(
 				limit: 1000
 				filter: { datetime_geq: $start, datetime_lt: $end, edgeResponseStatus_geq: 500 }
 			) {
 				count
-				dimensions { clientRequestHTTPHost edgeResponseStatus }
+				dimensions { clientRequestHTTPHost edgeResponseStatus datetimeMinute }
 			}
 		}
 	}
 }`;
 
 interface Invocations {
-	dimensions: { scriptName: string; status: string };
+	dimensions: { scriptName: string; status: string; datetimeMinute: string };
 	sum: { requests: number; errors: number };
 }
 
@@ -168,10 +172,17 @@ interface Answer {
 				durableObjectsInvocationsAdaptiveGroups?: Invocations[];
 			}[];
 			zones?: {
-				all?: { count: number; dimensions: { clientRequestHTTPHost: string } }[];
+				all?: {
+					count: number;
+					dimensions: { clientRequestHTTPHost: string; datetimeMinute: string };
+				}[];
 				failed?: {
 					count: number;
-					dimensions: { clientRequestHTTPHost: string; edgeResponseStatus: number };
+					dimensions: {
+						clientRequestHTTPHost: string;
+						edgeResponseStatus: number;
+						datetimeMinute: string;
+					};
 				}[];
 			}[];
 		};
@@ -199,14 +210,91 @@ function tally(counts: Map<string, number>): string {
 
 const share = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`;
 
-/** Asks the analytics about one window and says what crossed the line. */
-export async function findErrors(
+type BucketKind = "http-all" | "http-failed" | "worker" | "objects";
+
+/** One minute of analytics for one host or script and status, as counted after earlier reads. */
+interface Bucket {
+	bucketStart: number;
+	kind: BucketKind;
+	name: string;
+	status: string;
+	requests: number;
+	errors: number;
+}
+
+function bucketKey(row: Bucket): string {
+	return [row.bucketStart, row.kind, row.name, row.status].join("\0");
+}
+
+function minuteOf(text: string): number {
+	const minute = Date.parse(text);
+	if (!Number.isFinite(minute))
+		throw new WatchError("The analytics answer had a minute that couldn't be read.");
+	return minute;
+}
+
+/** Normalizes the analytics answer into minute buckets, merging ports on HTTP hostnames. */
+function bucketsOf(answer: Answer): Bucket[] {
+	const rows = new Map<string, Bucket>();
+	const add = (row: Bucket) => {
+		const key = bucketKey(row);
+		const existing = rows.get(key);
+		if (existing) {
+			existing.requests += row.requests;
+			existing.errors += row.errors;
+		} else {
+			rows.set(key, { ...row });
+		}
+	};
+	const viewer = answer.data?.viewer;
+	const account = viewer?.accounts?.[0];
+	for (const [kind, list] of [
+		["worker", account?.workersInvocationsAdaptive ?? []],
+		["objects", account?.durableObjectsInvocationsAdaptiveGroups ?? []],
+	] as const) {
+		for (const row of list) {
+			add({
+				bucketStart: minuteOf(row.dimensions.datetimeMinute),
+				kind,
+				name: row.dimensions.scriptName,
+				status: row.dimensions.status,
+				requests: row.sum.requests,
+				errors: row.sum.errors,
+			});
+		}
+	}
+	const zone = viewer?.zones?.[0];
+	for (const row of zone?.all ?? []) {
+		add({
+			bucketStart: minuteOf(row.dimensions.datetimeMinute),
+			kind: "http-all",
+			name: hostOf(row.dimensions.clientRequestHTTPHost),
+			status: "all",
+			requests: row.count,
+			errors: 0,
+		});
+	}
+	for (const row of zone?.failed ?? []) {
+		add({
+			bucketStart: minuteOf(row.dimensions.datetimeMinute),
+			kind: "http-failed",
+			name: hostOf(row.dimensions.clientRequestHTTPHost),
+			status: String(row.dimensions.edgeResponseStatus),
+			requests: 0,
+			errors: row.count,
+		});
+	}
+	return [...rows.values()];
+}
+
+/** Asks the analytics about one stretch of minute buckets. */
+async function readBuckets(
 	watch: ErrorWatch,
 	token: string,
 	start: number,
 	end: number,
-	send: typeof fetch = fetch,
-): Promise<Finding[]> {
+	send: typeof fetch,
+): Promise<Bucket[]> {
 	let answer: Answer;
 	try {
 		const response = await send("https://api.cloudflare.com/client/v4/graphql", {
@@ -237,23 +325,95 @@ export async function findErrors(
 		const message = String(answer.errors[0]?.message ?? "").slice(0, 200);
 		throw new WatchError(`The analytics API refused the query: ${message}`);
 	}
-	const viewer = answer.data?.viewer;
+	return bucketsOf(answer);
+}
+
+interface StoredBucket {
+	bucket_start: number;
+	kind: BucketKind;
+	name: string;
+	status: string;
+	requests: number;
+	errors: number;
+}
+
+function fromStored(row: StoredBucket): Bucket {
+	return {
+		bucketStart: row.bucket_start,
+		kind: row.kind,
+		name: row.name,
+		status: row.status,
+		requests: row.requests,
+		errors: row.errors,
+	};
+}
+
+/**
+ * Merges a new read with what earlier reads saw. Analytics may fill a minute in late or raise its
+ * count; the largest count seen is kept, so one request is never counted twice.
+ */
+async function mergeBuckets(
+	db: D1Database,
+	read: Bucket[],
+	storedStart: number,
+	end: number,
+): Promise<{ rows: Bucket[]; changed: Bucket[] }> {
+	const stored = (
+		await db
+			.prepare(
+				`SELECT bucket_start, kind, name, status, requests, errors FROM error_watch_bucket
+					WHERE bucket_start >= ?1 AND bucket_start < ?2`,
+			)
+			.bind(storedStart, end)
+			.all<StoredBucket>()
+	).results;
+	const rows = new Map<string, Bucket>();
+	for (const row of stored) {
+		const bucket = fromStored(row);
+		rows.set(bucketKey(bucket), bucket);
+	}
+	const changed: Bucket[] = [];
+	for (const row of read) {
+		const key = bucketKey(row);
+		const existing = rows.get(key);
+		if (!existing) {
+			rows.set(key, { ...row });
+			changed.push({ ...row });
+			continue;
+		}
+		const requests = Math.max(existing.requests, row.requests);
+		const errors = Math.max(existing.errors, row.errors);
+		if (requests !== existing.requests || errors !== existing.errors) {
+			existing.requests = requests;
+			existing.errors = errors;
+			changed.push({ ...existing });
+		}
+	}
+	return { rows: [...rows.values()], changed };
+}
+
+/** What one fifteen-minute window's merged buckets say crossed the line. */
+function findingsInWindow(
+	watch: ErrorWatch,
+	rows: Bucket[],
+	start: number,
+	end: number,
+): Finding[] {
+	const inWindow = rows.filter((row) => row.bucketStart >= start && row.bucketStart < end);
 	const findings: Finding[] = [];
 	const between = `between ${clock(start)} and ${clock(end)} UTC`;
 	const over = (errors: number, total: number) =>
 		errors >= watch.minErrors && total > 0 && errors / total >= watch.minShare;
 
-	const zone = viewer?.zones?.[0];
 	for (const host of watch.hosts) {
 		let total = 0;
 		const statuses = new Map<string, number>();
-		for (const row of zone?.all ?? []) {
-			if (hostOf(row.dimensions.clientRequestHTTPHost) === host) total += row.count;
-		}
-		for (const row of zone?.failed ?? []) {
-			if (hostOf(row.dimensions.clientRequestHTTPHost) !== host) continue;
-			const status = String(row.dimensions.edgeResponseStatus);
-			statuses.set(status, (statuses.get(status) ?? 0) + row.count);
+		for (const row of inWindow) {
+			if (row.name !== host) continue;
+			if (row.kind === "http-all") total += row.requests;
+			if (row.kind === "http-failed") {
+				statuses.set(row.status, (statuses.get(row.status) ?? 0) + row.errors);
+			}
 		}
 		const errors = [...statuses.values()].reduce((sum, n) => sum + n, 0);
 		if (!over(errors, total)) continue;
@@ -261,35 +421,24 @@ export async function findErrors(
 			key: `http:${host}`,
 			errors,
 			total,
+			windowEnd: end,
 			text: `${host} answered ${errors} of ${total} requests with a 5xx (${share(errors, total)}) ${between}: ${tally(statuses)}.`,
 		});
 	}
 
-	const account = viewer?.accounts?.[0];
 	const kinds = [
-		{
-			key: "worker",
-			what: "The Worker",
-			rows: account?.workersInvocationsAdaptive ?? [],
-			ignored: NOT_A_FAILURE,
-		},
-		{
-			key: "objects",
-			what: "The Durable Objects of",
-			rows: account?.durableObjectsInvocationsAdaptiveGroups ?? [],
-			ignored: NOT_A_FAILURE_OF_AN_OBJECT,
-		},
-	];
+		{ key: "worker", what: "The Worker", ignored: NOT_A_FAILURE },
+		{ key: "objects", what: "The Durable Objects of", ignored: NOT_A_FAILURE_OF_AN_OBJECT },
+	] as const;
 	for (const kind of kinds) {
 		for (const script of watch.scripts) {
 			let total = 0;
 			const statuses = new Map<string, number>();
-			for (const row of kind.rows) {
-				if (row.dimensions.scriptName !== script) continue;
-				total += row.sum.requests;
-				const status = row.dimensions.status;
-				if (row.sum.errors > 0 && !kind.ignored.has(status)) {
-					statuses.set(status, (statuses.get(status) ?? 0) + row.sum.errors);
+			for (const row of inWindow) {
+				if (row.kind !== kind.key || row.name !== script) continue;
+				total += row.requests;
+				if (row.errors > 0 && !kind.ignored.has(row.status)) {
+					statuses.set(row.status, (statuses.get(row.status) ?? 0) + row.errors);
 				}
 			}
 			const disconnects = statuses.get(STREAM_DISCONNECTED) ?? 0;
@@ -303,6 +452,7 @@ export async function findErrors(
 					key: `${kind.key}-errors:${script}`,
 					errors,
 					total,
+					windowEnd: end,
 					text: `${service} failed ${errors} of ${total} invocations (${share(errors, total)}) ${between}: ${tally(statuses)}.`,
 				});
 			}
@@ -314,6 +464,7 @@ export async function findErrors(
 					subject: `Response stream disconnects on ${script}`,
 					errors: disconnects,
 					total,
+					windowEnd: end,
 					text: `${service} had ${disconnects} response stream disconnects in ${total} invocations (${share(disconnects, total)}) ${between}.${other}`,
 				});
 			}
@@ -325,6 +476,7 @@ export async function findErrors(
 					subject: `Errors and response stream disconnects on ${script}`,
 					errors: errors + disconnects,
 					total,
+					windowEnd: end,
 					text: `${service} had ${errors} errors and ${disconnects} response stream disconnects in ${total} invocations (${share(errors + disconnects, total)}) ${between}: ${tally(statuses)}.`,
 				});
 			}
@@ -370,16 +522,32 @@ export async function watchErrors(
 	const brand = brandOf(env);
 	const end = at - LAG_MS;
 	const start = end - WINDOW_MS;
+	// Read the whole previous window again. Its first buckets are usually the same ones the last
+	// run saw, but the merge below counts every minute once no matter when analytics filled it in.
+	const queryStart = start - OVERLAP_MS;
+	const db = env.DB;
 	let findings: Finding[];
+	let changedBuckets: Bucket[] = [];
 	try {
-		findings = await findErrors(watch, env.ANALYTICS_TOKEN, start, end, send);
+		const read = await readBuckets(watch, env.ANALYTICS_TOKEN, queryStart, end, send);
+		const merged = await mergeBuckets(db, read, queryStart, end);
+		changedBuckets = merged.changed;
+		findings = [
+			...findingsInWindow(watch, merged.rows, start - WINDOW_MS, start),
+			...findingsInWindow(watch, merged.rows, start, end),
+		];
 	} catch (error) {
 		if (!(error instanceof WatchError)) throw error;
 		findings = [
-			{ key: "watch", errors: 0, total: 0, text: `The error watch couldn't run: ${error.message}` },
+			{
+				key: "watch",
+				errors: 0,
+				total: 0,
+				windowEnd: end,
+				text: `The error watch couldn't run: ${error.message}`,
+			},
 		];
 	}
-	const db = env.DB;
 	const recent = new Set(
 		(
 			await db
@@ -424,12 +592,32 @@ export async function watchErrors(
 			)
 			.bind(
 				finding.key,
-				end,
+				finding.windowEnd,
 				finding.errors,
 				finding.total,
 				finding.text,
 				due.includes(finding) ? sentAt : null,
 			),
+	);
+	// When the email could not go, leave the buckets as they were: the next read sees the same
+	// errors again and the alert is retried instead of being deduped away.
+	if (!first || sentAt !== null) {
+		for (const row of changedBuckets) {
+			statements.push(
+				db
+					.prepare(
+						`INSERT INTO error_watch_bucket (bucket_start, kind, name, status, requests, errors)
+							VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+							ON CONFLICT (bucket_start, kind, name, status) DO UPDATE SET
+								requests = excluded.requests,
+								errors = excluded.errors`,
+					)
+					.bind(row.bucketStart, row.kind, row.name, row.status, row.requests, row.errors),
+			);
+		}
+	}
+	statements.push(
+		db.prepare("DELETE FROM error_watch_bucket WHERE bucket_start < ?1").bind(queryStart),
 	);
 	if (at % (24 * HOUR) === 0) {
 		statements.push(db.prepare("DELETE FROM error_alert WHERE window_end < ?1").bind(at - KEEP_MS));

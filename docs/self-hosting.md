@@ -92,7 +92,8 @@ Watching other services is configuration only, not a code change.
 A health check can't see a page or API that broke while the service still answers. With
 `ERROR_WATCH` and `ANALYTICS_TOKEN` set, every 15 minutes the Worker asks Cloudflare's analytics
 how often your hosts answered 5xx and your Workers failed, and emails when the count and share
-reach the thresholds:
+reach the thresholds. Each run also rereads the previous window by minute; late analytics are
+counted once in the window they belong to:
 
 ```jsonc
 "ERROR_WATCH": {

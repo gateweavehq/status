@@ -31,7 +31,9 @@ which runs this code.
   service still answers. Every 15 minutes it asks Cloudflare's GraphQL analytics how often each
   watched host answered 5xx, each watched Worker had execution errors or response stream
   disconnects, and its Durable Objects had execution errors, over the 15 minutes that ended two
-  minutes before. An object's stream disconnects aren't counted: its caller is one of our Workers,
+  minutes before. The next run reads the previous window again by minute, so analytics that arrive
+  late still count, and count only in their own window. An object's stream disconnects aren't
+  counted: its caller is one of our Workers,
   and the Agents SDK's MCP servers make one for every request they answer. It emails
   when the count and share reach `minErrors` and `minShare`. Execution errors, stream disconnects,
   and a spike that crosses the threshold only in combination each have their own six-hour quiet

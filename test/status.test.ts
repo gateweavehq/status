@@ -20,8 +20,8 @@ const T0 = Date.UTC(2026, 10, 12, 14, 0);
 beforeEach(async () => {
 	await control("/__reset");
 	await env.DB.batch(
-		["check_result", "daily", "service_state", "incident", "error_alert"].map((table) =>
-			env.DB.prepare(`DELETE FROM ${table}`),
+		["check_result", "daily", "service_state", "incident", "error_alert", "error_watch_bucket"].map(
+			(table) => env.DB.prepare(`DELETE FROM ${table}`),
 		),
 	);
 });
@@ -388,16 +388,23 @@ describe("the error watch", () => {
 		failed = {},
 		workers = {},
 		objects = {},
+		at = Q,
+		minute: minuteAt,
 	}: {
 		hosts?: Record<string, number>;
 		failed?: Record<string, Record<number, number>>;
 		workers?: Record<string, Record<string, [number, number]>>;
 		objects?: Record<string, Record<string, [number, number]>>;
+		/** The watch time this answer belongs to; rows land in the last minute of its window. */
+		at?: number;
+		/** Exact minute the rows count, when a test needs one outside the answer's own window. */
+		minute?: number;
 	}) {
+		const minute = new Date(minuteAt ?? at - LAG_MS - MINUTE).toISOString();
 		const rows = (byScript: Record<string, Record<string, [number, number]>>) =>
 			Object.entries(byScript).flatMap(([scriptName, statuses]) =>
 				Object.entries(statuses).map(([status, [requests, errors]]) => ({
-					dimensions: { scriptName, status },
+					dimensions: { scriptName, status, datetimeMinute: minute },
 					sum: { requests, errors },
 				})),
 			);
@@ -413,12 +420,16 @@ describe("the error watch", () => {
 					{
 						all: Object.entries(hosts).map(([host, count]) => ({
 							count,
-							dimensions: { clientRequestHTTPHost: host },
+							dimensions: { clientRequestHTTPHost: host, datetimeMinute: minute },
 						})),
 						failed: Object.entries(failed).flatMap(([host, statuses]) =>
 							Object.entries(statuses).map(([status, count]) => ({
 								count,
-								dimensions: { clientRequestHTTPHost: host, edgeResponseStatus: Number(status) },
+								dimensions: {
+									clientRequestHTTPHost: host,
+									edgeResponseStatus: Number(status),
+									datetimeMinute: minute,
+								},
 							})),
 						),
 					},
@@ -496,7 +507,7 @@ describe("the error watch", () => {
 		expect(last.body.variables).toEqual({
 			account: "00000000000000000000000000000001",
 			zone: "00000000000000000000000000000002",
-			start: new Date(Q - LAG_MS - WINDOW_MS).toISOString(),
+			start: new Date(Q - LAG_MS - 2 * WINDOW_MS).toISOString(),
 			end: new Date(Q - LAG_MS).toISOString(),
 		});
 	});
@@ -529,12 +540,16 @@ describe("the error watch", () => {
 		]);
 		expect(await watch(Q + WINDOW_MS)).toMatchObject({ alerted: [] });
 		expect(sent).toHaveLength(1);
+		await analytics({
+			at: Q + QUIET_MS,
+			hosts: { "track.test": 150, "track.test:443": 50 },
+			failed: { "track.test": { 500: 9 }, "track.test:443": { 503: 3 } },
+		});
 		expect((await watch(Q + QUIET_MS)).alerted).toEqual(["http:track.test"]);
 		expect(
 			await rows("SELECT key, errors, total, sent_at FROM error_alert ORDER BY window_end"),
 		).toEqual([
 			{ key: "http:track.test", errors: 12, total: 200, sent_at: Q },
-			{ key: "http:track.test", errors: 12, total: 200, sent_at: null },
 			{ key: "http:track.test", errors: 12, total: 200, sent_at: Q + QUIET_MS },
 		]);
 	});
@@ -601,6 +616,7 @@ describe("the error watch", () => {
 		expect(sent).toEqual([]);
 
 		await analytics({
+			at: Q + WINDOW_MS,
 			objects: {
 				"track-worker": {
 					success: [100, 0],
@@ -643,6 +659,7 @@ describe("the error watch", () => {
 		expect(sent[0]?.text).toContain("Other errors in this window: internalError ×2.");
 
 		await analytics({
+			at: Q + WINDOW_MS,
 			workers: {
 				"track-worker": {
 					success: [100, 0],
@@ -656,6 +673,16 @@ describe("the error watch", () => {
 		expect(sent[1]?.text).toContain("failed 12 of 132 invocations (9%)");
 		expect(sent[1]?.text).not.toContain("responseStreamDisconnected");
 		expect((await watch(Q + 2 * WINDOW_MS)).alerted).toEqual([]);
+		await analytics({
+			at: Q + QUIET_MS,
+			workers: {
+				"track-worker": {
+					success: [100, 0],
+					responseStreamDisconnected: [20, 20],
+					internalError: [2, 2],
+				},
+			},
+		});
 		expect((await watch(Q + QUIET_MS)).alerted).toEqual(["worker-streams:track-worker"]);
 	});
 
@@ -677,6 +704,7 @@ describe("the error watch", () => {
 		);
 
 		await analytics({
+			at: Q + WINDOW_MS,
 			workers: {
 				"track-worker": {
 					success: [80, 0],
@@ -718,6 +746,41 @@ describe("the error watch", () => {
 				text: "The error watch couldn't run: The analytics API refused the query: not authorized for that account",
 			},
 		]);
+	});
+
+	it("counts a minute bucket that arrives on the next read once, and alerts once", async () => {
+		const { sent, watch } = watcher();
+		const lateMinute = Q - LAG_MS - 2 * MINUTE;
+		await analytics({
+			minute: lateMinute,
+			workers: { "track-worker": { success: [100, 0] } },
+		});
+		expect((await watch(Q)).alerted).toEqual([]);
+		expect(sent).toEqual([]);
+
+		await analytics({
+			minute: lateMinute,
+			workers: {
+				"track-worker": {
+					success: [100, 0],
+					scriptThrewException: [12, 12],
+				},
+			},
+		});
+		const late = await watch(Q + WINDOW_MS);
+		expect(late.alerted).toEqual(["worker-errors:track-worker"]);
+		expect(late.findings.map(({ key, errors, total }) => [key, errors, total])).toEqual([
+			["worker-errors:track-worker", 12, 112],
+		]);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.text).toContain("between 13:58 and 14:13 UTC");
+
+		const reread = await watch(Q + WINDOW_MS);
+		expect(reread.alerted).toEqual([]);
+		expect(reread.findings.map(({ key, errors, total }) => [key, errors, total])).toEqual([
+			["worker-errors:track-worker", 12, 112],
+		]);
+		expect(sent).toHaveLength(1);
 	});
 
 	it("tries again on the next quarter hour when the alert couldn't go", async () => {

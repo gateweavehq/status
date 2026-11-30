@@ -168,8 +168,8 @@ async function addIncident(
 beforeEach(async () => {
 	await control("/__reset");
 	await env.DB.batch(
-		["check_result", "daily", "service_state", "incident", "error_alert"].map((table) =>
-			env.DB.prepare(`DELETE FROM ${table}`),
+		["check_result", "daily", "service_state", "incident", "error_alert", "error_watch_bucket"].map(
+			(table) => env.DB.prepare(`DELETE FROM ${table}`),
 		),
 	);
 });
@@ -485,7 +485,14 @@ describe("filing an incident in Track", () => {
 		expect(lines).toContain('"trackFailed":1');
 		expect(lines).not.toContain(KEY);
 		expect(lines).not.toContain("gwt_");
-		for (const table of ["incident", "check_result", "service_state", "error_alert", "daily"]) {
+		for (const table of [
+			"incident",
+			"check_result",
+			"service_state",
+			"error_alert",
+			"error_watch_bucket",
+			"daily",
+		]) {
 			expect(JSON.stringify(await rows(`SELECT * FROM ${table}`))).not.toContain(KEY);
 		}
 	});

@@ -47,7 +47,9 @@ with a growing wait for up to three days and stores its progress on the incident
 
 Every 15 minutes, `src/errors.ts` also asks Cloudflare analytics about 5xx answers on configured
 hosts and failures of configured Workers and their Durable Objects. It checks a 15-minute window
-that ended two minutes earlier. The current threshold is ten events and 5% of requests.
+that ended two minutes earlier, and reads the whole previous window again in minute buckets. A
+bucket is attributed to its own window and merged with what earlier reads saw, so late analytics
+count once. The current threshold is ten events and 5% of requests.
 A Durable Object's response stream disconnects are not counted. Its caller is always one of our
 Workers, and Cloudflare counts that Worker closing the stream as a disconnect of the object. The
 Agents SDK's MCP servers, such as Growth's, make one for every request they answer. A Worker that
@@ -67,6 +69,8 @@ The append-only migrations in `migrations/` define:
 - `incident`: outage, slow, manual and maintenance start and end times, alert times, and Track issue
   and retry progress. Only outages and slow incidents are filed in Track; maintenance is never emailed.
 - `error_alert`: error-watch findings and send times, kept for 90 days.
+- `error_watch_bucket`: minute buckets the error watch has already counted, kept only while the
+  overlapping rereads need them.
 
 No checked service's response body is stored.
 

@@ -115,54 +115,67 @@ export interface Finding {
 	windowEnd: number;
 }
 
-const QUERY = `query ErrorWatch(
-	$account: String!
-	$zone: String!
-	$start: Time!
-	$end: Time!
-	$hosts: [String!]
-	$scripts: [String!]
-) {
-	viewer {
-		accounts(filter: { accountTag: $account }) {
-			workersInvocationsAdaptive(
-				limit: ${GRAPHQL_LIMIT}
-				filter: { datetime_geq: $start, datetime_lt: $end, scriptName_in: $scripts }
-			) {
-				dimensions { scriptName status datetimeMinute }
-				sum { requests errors }
-			}
-			durableObjectsInvocationsAdaptiveGroups(
-				limit: ${GRAPHQL_LIMIT}
-				filter: { datetime_geq: $start, datetime_lt: $end, scriptName_in: $scripts }
-			) {
-				dimensions { scriptName status datetimeMinute }
-				sum { requests errors }
-			}
-		}
-		zones(filter: { zoneTag: $zone }) {
-			all: httpRequestsAdaptiveGroups(
-				limit: ${GRAPHQL_LIMIT}
-				filter: { datetime_geq: $start, datetime_lt: $end, clientRequestHTTPHost_in: $hosts }
-			) {
-				count
-				dimensions { clientRequestHTTPHost datetimeMinute }
-			}
-			failed: httpRequestsAdaptiveGroups(
-				limit: ${GRAPHQL_LIMIT}
-				filter: {
-					datetime_geq: $start
-					datetime_lt: $end
-					edgeResponseStatus_geq: 500
-					clientRequestHTTPHost_in: $hosts
-				}
-			) {
-				count
-				dimensions { clientRequestHTTPHost edgeResponseStatus datetimeMinute }
-			}
-		}
-	}
-}`;
+function analyticsQuery(watch: ErrorWatch): string {
+	const scripts = watch.scripts.length > 0;
+	const hosts = watch.hosts.length > 0;
+	const declarations = [
+		...(scripts ? ["$account: String!"] : []),
+		...(hosts ? ["$zone: String!"] : []),
+		"$start: Time!",
+		"$end: Time!",
+		...(hosts ? ["$hosts: [String!]"] : []),
+		...(scripts ? ["$scripts: [String!]"] : []),
+	].join("\n\t");
+	const accountPart = scripts
+		? `\t\taccounts(filter: { accountTag: $account }) {
+\t\t\tworkersInvocationsAdaptive(
+\t\t\t\tlimit: ${GRAPHQL_LIMIT}
+\t\t\t\tfilter: { datetime_geq: $start, datetime_lt: $end, scriptName_in: $scripts }
+\t\t\t) {
+\t\t\t\tdimensions { scriptName status datetimeMinute }
+\t\t\t\tsum { requests errors }
+\t\t\t}
+\t\t\tdurableObjectsInvocationsAdaptiveGroups(
+\t\t\t\tlimit: ${GRAPHQL_LIMIT}
+\t\t\t\tfilter: { datetime_geq: $start, datetime_lt: $end, scriptName_in: $scripts }
+\t\t\t) {
+\t\t\t\tdimensions { scriptName status datetimeMinute }
+\t\t\t\tsum { requests errors }
+\t\t\t}
+\t\t}
+`
+		: "";
+	const zonePart = hosts
+		? `\t\tzones(filter: { zoneTag: $zone }) {
+\t\t\tall: httpRequestsAdaptiveGroups(
+\t\t\t\tlimit: ${GRAPHQL_LIMIT}
+\t\t\t\tfilter: { datetime_geq: $start, datetime_lt: $end, clientRequestHTTPHost_in: $hosts }
+\t\t\t) {
+\t\t\t\tcount
+\t\t\t\tdimensions { clientRequestHTTPHost datetimeMinute }
+\t\t\t}
+\t\t\tfailed: httpRequestsAdaptiveGroups(
+\t\t\t\tlimit: ${GRAPHQL_LIMIT}
+\t\t\t\tfilter: {
+\t\t\t\t\tdatetime_geq: $start
+\t\t\t\t\tdatetime_lt: $end
+\t\t\t\t\tedgeResponseStatus_geq: 500
+\t\t\t\t\tclientRequestHTTPHost_in: $hosts
+\t\t\t\t}
+\t\t\t) {
+\t\t\t\tcount
+\t\t\t\tdimensions { clientRequestHTTPHost edgeResponseStatus datetimeMinute }
+\t\t\t}
+\t\t}
+`
+		: "";
+	return `query ErrorWatch(\n\t${declarations}\n) {\n\tviewer {\n${accountPart}${zonePart}\t}\n}`;
+}
+
+/** The host forms Cloudflare may report: bare, or with its default port. */
+function hostVariables(hosts: string[]): string[] {
+	return hosts.flatMap((host) => [host, `${host}:80`, `${host}:443`]);
+}
 
 interface Invocations {
 	dimensions: { scriptName: string; status: string; datetimeMinute: string };
@@ -326,14 +339,12 @@ async function readBuckets(
 			method: "POST",
 			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 			body: JSON.stringify({
-				query: QUERY,
+				query: analyticsQuery(watch),
 				variables: {
-					account: watch.account,
-					zone: watch.zone,
+					...(watch.scripts.length ? { account: watch.account, scripts: watch.scripts } : {}),
+					...(watch.hosts.length ? { zone: watch.zone, hosts: hostVariables(watch.hosts) } : {}),
 					start: new Date(start).toISOString(),
 					end: new Date(end).toISOString(),
-					hosts: watch.hosts,
-					scripts: watch.scripts,
 				},
 			}),
 			signal: AbortSignal.timeout(20_000),

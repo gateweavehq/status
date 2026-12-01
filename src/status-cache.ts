@@ -20,6 +20,7 @@ export interface StatusCacheEnv extends BrandEnv {
 type Kind = "page" | "json";
 
 const SNAPSHOT_MS = 5 * MINUTE;
+const SNAPSHOT_STORAGE_CACHE_CONTROL = "public, max-age=0, s-maxage=300";
 const minuteReads = new Map<number, Promise<StatusData>>();
 
 /** Cache keys never go through the network; the deployment's own host namespaces them. */
@@ -60,6 +61,12 @@ function responseFor(kind: Kind, data: StatusData, env: StatusCacheEnv): Respons
 	});
 }
 
+function snapshotForStorage(response: Response): Response {
+	const headers = new Headers(response.headers);
+	headers.set("cache-control", SNAPSHOT_STORAGE_CACHE_CONTROL);
+	return new Response(response.body, { status: response.status, headers });
+}
+
 /** Renders the minute once after the cron and replaces both cached answers for that minute. */
 export async function writeStatusCache(
 	env: StatusCacheEnv,
@@ -73,8 +80,8 @@ export async function writeStatusCache(
 	await Promise.all([
 		caches.default.put(keyOf("page", minute, host), page.clone()),
 		caches.default.put(keyOf("json", minute, host), json.clone()),
-		caches.default.put(snapshotKeyOf("page", host), page),
-		caches.default.put(snapshotKeyOf("json", host), json),
+		caches.default.put(snapshotKeyOf("page", host), snapshotForStorage(page)),
+		caches.default.put(snapshotKeyOf("json", host), snapshotForStorage(json)),
 	]);
 }
 
@@ -128,8 +135,8 @@ async function recentSnapshot(
 
 /**
  * The cached answer for this minute, rendering it only when the cron has not. Cache API entries
- * are local to the Cloudflare location that wrote them; overlapping cold misses in that location
- * share one D1 read, and a bounded recent snapshot is the fallback when D1 fails. A cache failure
+ * are local to the Cloudflare location that wrote them; overlapping cold misses in one isolate there
+ * share one D1 read; separate isolates can each start cold, and a bounded recent snapshot is the fallback when D1 fails. A cache failure
  * is never a reason for the status page itself to fail.
  */
 export async function cachedStatus(
@@ -154,7 +161,7 @@ export async function cachedStatus(
 	const response = responseFor(kind, data, env);
 	const write = Promise.all([
 		caches.default.put(key, response.clone()),
-		caches.default.put(snapshotKeyOf(kind, host), response.clone()),
+		caches.default.put(snapshotKeyOf(kind, host), snapshotForStorage(response.clone())),
 	]).catch((error: unknown) => {
 		console.error(JSON.stringify({ statusCache: "write-failed" }));
 	});

@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src";
 import { messageFor } from "../src/alerts";
@@ -982,6 +982,38 @@ describe("the page", () => {
 		}
 	});
 
+	it("shares one cold read across separate worker request contexts in one isolate", async () => {
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+		const batch = vi.spyOn(env.DB, "batch");
+		const firstContext = createExecutionContext();
+		const secondContext = createExecutionContext();
+		try {
+			const [first, second] = await Promise.all([
+				worker.fetch(new Request("https://status.test/"), env, firstContext),
+				worker.fetch(new Request("https://status.test/"), env, secondContext),
+			]);
+			expect(first.status).toBe(200);
+			expect(second.status).toBe(200);
+			expect(batch).toHaveBeenCalledTimes(1);
+		} finally {
+			await Promise.all([
+				waitOnExecutionContext(firstContext),
+				waitOnExecutionContext(secondContext),
+			]);
+			batch.mockRestore();
+			clock.mockRestore();
+		}
+	});
+
+	it("stores the request-written snapshot with a five minute edge TTL", async () => {
+		await page();
+		const snapshot = await caches.default.match(
+			new Request("https://status.test/__status-cache/page/recent-snapshot"),
+		);
+		expect(snapshot?.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=300");
+	});
+
 	it("answers from a bounded recent snapshot when D1 fails after the minute rolls over", async () => {
 		const firstAt = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
 		const clock = vi.spyOn(Date, "now").mockReturnValue(firstAt);
@@ -1017,6 +1049,18 @@ describe("the page", () => {
 		);
 		const html = await (await page()).text();
 		expect(html).toContain("All services are working");
+	});
+
+	it("stores the scheduled snapshot with a five minute edge TTL", async () => {
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE;
+		await worker.scheduled(
+			{ scheduledTime: at, cron: "* * * * *", noRetry: () => undefined },
+			{ ...env, PAGE_URL: "https://status.test" },
+		);
+		const snapshot = await caches.default.match(
+			new Request("https://status.test/__status-cache/page/recent-snapshot"),
+		);
+		expect(snapshot?.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=300");
 	});
 
 	it("says all is working, with each service's days and its share of passed checks", async () => {

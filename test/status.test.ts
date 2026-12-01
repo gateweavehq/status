@@ -965,6 +965,43 @@ describe("the page", () => {
 		}
 	});
 
+	it("shares one D1 read between overlapping cold page requests", async () => {
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+		const batch = vi.spyOn(env.DB, "batch");
+		try {
+			const [first, second] = await Promise.all([page(), page()]);
+			expect(first.status).toBe(200);
+			expect(second.status).toBe(200);
+			expect(first.headers.get("x-status-cache-scope")).toBe("cloudflare-location");
+			expect(first.headers.get("x-status-generated-at")).toBe(new Date(at).toISOString());
+			expect(batch).toHaveBeenCalledTimes(1);
+		} finally {
+			batch.mockRestore();
+			clock.mockRestore();
+		}
+	});
+
+	it("answers from a bounded recent snapshot when D1 fails after the minute rolls over", async () => {
+		const firstAt = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(firstAt);
+		try {
+			const first = await page();
+			expect(first.status).toBe(200);
+			clock.mockReturnValue(firstAt + MINUTE);
+			const batch = vi.spyOn(env.DB, "batch").mockRejectedValueOnce(new Error("D1 down"));
+			const fallback = await page();
+			expect(fallback.status).toBe(200);
+			expect(fallback.headers.get("x-status-snapshot")).toBe("recent-location");
+			expect(fallback.headers.get("x-status-generated-at")).toBe(new Date(firstAt).toISOString());
+			expect(fallback.headers.get("cache-control")).toBe("public, max-age=5");
+			expect(batch).toHaveBeenCalledTimes(1);
+			batch.mockRestore();
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
 	it("keeps the minute's answer until the cron writes a newer one", async () => {
 		const empty = await page();
 		expect(await empty.text()).toContain("Not checked yet");

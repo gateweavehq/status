@@ -137,7 +137,7 @@ export function renderPage(data: StatusData, brand: Brand = brandOf({})): string
 <section class="banner ${data.status}" role="status"><span class="dot"></span><div><h1>${esc(headline(data))}</h1><p>${checked === undefined ? "Not checked yet" : `Checked at ${clock(checked)} UTC, ${when(checked)}`}</p></div></section>
 <section class="services">${data.services.map((s) => serviceCard(s, data.now)).join("\n")}</section>
 <section><h2 class="heading">Incidents</h2>${incidents}</section>
-<footer><p>Each service is checked every minute from Cloudflare's network. A failed check is tried again after two seconds, and two failed checks in a row make an incident. A service that takes more than ${SLOW_MS / 1000} seconds to answer five checks in a row is slow. Times are in UTC.</p><p><a href="/api/status">JSON</a>${brand.homeUrl ? ` · <a href="${esc(brand.homeUrl)}">${esc(new URL(brand.homeUrl).host)}</a>` : ""}</p></footer>
+<footer><p>Each service is checked every minute from Cloudflare's network. A failed check is tried again after two seconds, and two failed checks in a row make an incident. A service that takes more than ${SLOW_MS / 1000} seconds to answer five checks in a row is slow. Times are in UTC. The page and JSON can be up to one minute old in each Cloudflare location; if the database fails there, a snapshot at most five minutes old can answer instead.</p><p><a href="/api/status">JSON</a>${brand.homeUrl ? ` · <a href="${esc(brand.homeUrl)}">${esc(new URL(brand.homeUrl).host)}</a>` : ""}</p></footer>
 </main>
 </body>
 </html>

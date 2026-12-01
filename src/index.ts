@@ -1,50 +1,37 @@
 import { sendMail } from "./alerts";
-import { brandOf } from "./brand";
 import { watchErrors } from "./errors";
 import { postManual } from "./manual";
 import { tick } from "./monitor";
-import { FAVICON, renderPage } from "./page";
-import { lastCheckAt, STALE_MS, statusData } from "./status";
+import { FAVICON } from "./page";
+import { lastCheckAt, STALE_MS } from "./status";
+import { cachedStatus, PAGE_HEADERS, statusCacheHost, writeStatusCache } from "./status-cache";
 import { duration, MINUTE } from "./time";
 
-const PAGE_HEADERS = {
-	"content-security-policy":
-		"default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-	"x-content-type-options": "nosniff",
-	"referrer-policy": "no-referrer",
-};
-
 export default {
-	async fetch(request, env) {
+	async fetch(request, env, ctx?: ExecutionContext) {
 		const url = new URL(request.url);
 		if (url.pathname === "/api/manual") {
 			if (request.method !== "POST") {
 				return new Response("Only POST.", { status: 405, headers: { allow: "POST" } });
 			}
-			return postManual(request, env);
+			const posted = await postManual(request, env);
+			if (posted.ok) {
+				try {
+					await writeStatusCache(env, Date.now(), url.host);
+				} catch {
+					console.error(JSON.stringify({ statusCache: "write-failed" }));
+				}
+			}
+			return posted;
 		}
 		if (request.method !== "GET" && request.method !== "HEAD") {
 			return new Response("Only GET.", { status: 405, headers: { allow: "GET, HEAD" } });
 		}
 		switch (url.pathname) {
-			case "/": {
-				const data = await statusData(env, Date.now());
-				return new Response(renderPage(data, brandOf(env)), {
-					headers: {
-						...PAGE_HEADERS,
-						"content-type": "text/html; charset=utf-8",
-						"cache-control": "no-cache",
-					},
-				});
-			}
+			case "/":
+				return cachedStatus(env, "page", url.host, ctx);
 			case "/api/status":
-				return Response.json(await statusData(env, Date.now()), {
-					headers: {
-						...PAGE_HEADERS,
-						"cache-control": "no-cache",
-						"access-control-allow-origin": "*",
-					},
-				});
+				return cachedStatus(env, "json", url.host, ctx);
 			// For a monitor outside Cloudflare, which sees only the status code (and on UptimeRobot's free
 			// plan sends HEAD): 503 once no check has run for as long as the page calls "stopped".
 			case "/api/fresh": {
@@ -75,7 +62,7 @@ export default {
 		}
 	},
 
-	async scheduled(controller, env) {
+	async scheduled(controller, env, _ctx?: ExecutionContext) {
 		const at = Math.floor(controller.scheduledTime / MINUTE) * MINUTE;
 		// Side by side, so a slow check doesn't hold up the error watch, and one failing doesn't stop
 		// the other.
@@ -85,6 +72,12 @@ export default {
 		]);
 		// Workers Logs keeps these: service ids, keys, outcomes and timings, never a body.
 		if (checks.status === "fulfilled") {
+			try {
+				const host = statusCacheHost(env);
+				if (host) await writeStatusCache(env, at, host);
+			} catch {
+				console.error(JSON.stringify({ statusCache: "write-failed" }));
+			}
 			for (const change of checks.value.changes) console.log(JSON.stringify({ change }));
 			if (checks.value.alerts.failed > 0) {
 				console.error(JSON.stringify({ alertsFailed: checks.value.alerts.failed }));

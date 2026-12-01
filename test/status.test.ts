@@ -1,5 +1,5 @@
-import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src";
 import { messageFor } from "../src/alerts";
 import { brandOf, userAgentOf } from "../src/brand";
@@ -9,6 +9,7 @@ import { errorWatchOf, LAG_MS, QUIET_MS, WINDOW_MS, watchErrors } from "../src/e
 import { type MonitorEnv, tick } from "../src/monitor";
 import { percent } from "../src/page";
 import { statusData } from "../src/status";
+import { clearStatusCache } from "../src/status-cache";
 import { duration } from "../src/time";
 
 const SITE = "https://site.test/";
@@ -19,6 +20,7 @@ const T0 = Date.UTC(2026, 10, 12, 14, 0);
 
 beforeEach(async () => {
 	await control("/__reset");
+	await clearStatusCache("status.test");
 	await env.DB.batch(
 		["check_result", "daily", "service_state", "incident", "error_alert", "error_watch_bucket"].map(
 			(table) => env.DB.prepare(`DELETE FROM ${table}`),
@@ -930,6 +932,137 @@ describe("the error watch", () => {
 describe("the page", () => {
 	const page = async (path = "/") => worker.fetch(new Request(`https://status.test${path}`), env);
 
+	it("answers two page requests in the same minute with one D1 read", async () => {
+		await run(Date.now() - MINUTE);
+		const batch = vi.spyOn(env.DB, "batch");
+		try {
+			const first = await page();
+			expect(first.status).toBe(200);
+			expect(first.headers.get("cache-control")).toBe(
+				"public, max-age=30, s-maxage=60, stale-while-revalidate=30",
+			);
+			const head = await worker.fetch(new Request("https://status.test/", { method: "HEAD" }), env);
+			expect(head.status).toBe(200);
+			expect(batch).toHaveBeenCalledTimes(1);
+		} finally {
+			batch.mockRestore();
+		}
+	});
+
+	it("answers two JSON requests in the same minute with one D1 read", async () => {
+		await run(Date.now() - MINUTE);
+		const batch = vi.spyOn(env.DB, "batch");
+		try {
+			const first = await page("/api/status");
+			expect(first.status).toBe(200);
+			expect(first.headers.get("cache-control")).toBe(
+				"public, max-age=30, s-maxage=60, stale-while-revalidate=30",
+			);
+			await page("/api/status");
+			expect(batch).toHaveBeenCalledTimes(1);
+		} finally {
+			batch.mockRestore();
+		}
+	});
+
+	it("shares one D1 read between overlapping cold page requests", async () => {
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+		const batch = vi.spyOn(env.DB, "batch");
+		try {
+			const [first, second] = await Promise.all([page(), page()]);
+			expect(first.status).toBe(200);
+			expect(second.status).toBe(200);
+			expect(first.headers.get("x-status-cache-scope")).toBe("cloudflare-location");
+			expect(first.headers.get("x-status-generated-at")).toBe(new Date(at).toISOString());
+			expect(batch).toHaveBeenCalledTimes(1);
+		} finally {
+			batch.mockRestore();
+			clock.mockRestore();
+		}
+	});
+
+	it("shares one cold read across separate worker request contexts in one isolate", async () => {
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+		const batch = vi.spyOn(env.DB, "batch");
+		const firstContext = createExecutionContext();
+		const secondContext = createExecutionContext();
+		try {
+			const [first, second] = await Promise.all([
+				worker.fetch(new Request("https://status.test/"), env, firstContext),
+				worker.fetch(new Request("https://status.test/"), env, secondContext),
+			]);
+			expect(first.status).toBe(200);
+			expect(second.status).toBe(200);
+			expect(batch).toHaveBeenCalledTimes(1);
+		} finally {
+			await Promise.all([
+				waitOnExecutionContext(firstContext),
+				waitOnExecutionContext(secondContext),
+			]);
+			batch.mockRestore();
+			clock.mockRestore();
+		}
+	});
+
+	it("stores the request-written snapshot with a five minute edge TTL", async () => {
+		await page();
+		const snapshot = await caches.default.match(
+			new Request("https://status.test/__status-cache/page/recent-snapshot"),
+		);
+		expect(snapshot?.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=300");
+	});
+
+	it("answers from a bounded recent snapshot when D1 fails after the minute rolls over", async () => {
+		const firstAt = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(firstAt);
+		try {
+			const first = await page();
+			expect(first.status).toBe(200);
+			clock.mockReturnValue(firstAt + MINUTE);
+			const batch = vi.spyOn(env.DB, "batch").mockRejectedValueOnce(new Error("D1 down"));
+			const fallback = await page();
+			expect(fallback.status).toBe(200);
+			expect(fallback.headers.get("x-status-snapshot")).toBe("recent-location");
+			expect(fallback.headers.get("x-status-generated-at")).toBe(new Date(firstAt).toISOString());
+			expect(fallback.headers.get("cache-control")).toBe("public, max-age=5");
+			expect(batch).toHaveBeenCalledTimes(1);
+			batch.mockRestore();
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("keeps the minute's answer until the cron writes a newer one", async () => {
+		const empty = await page();
+		expect(await empty.text()).toContain("Not checked yet");
+
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE;
+		await worker.scheduled(
+			{
+				scheduledTime: at,
+				cron: "* * * * *",
+				noRetry: () => undefined,
+			},
+			{ ...env, PAGE_URL: "https://status.test" },
+		);
+		const html = await (await page()).text();
+		expect(html).toContain("All services are working");
+	});
+
+	it("stores the scheduled snapshot with a five minute edge TTL", async () => {
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE;
+		await worker.scheduled(
+			{ scheduledTime: at, cron: "* * * * *", noRetry: () => undefined },
+			{ ...env, PAGE_URL: "https://status.test" },
+		);
+		const snapshot = await caches.default.match(
+			new Request("https://status.test/__status-cache/page/recent-snapshot"),
+		);
+		expect(snapshot?.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=300");
+	});
+
 	it("says all is working, with each service's days and its share of passed checks", async () => {
 		const now = Date.now();
 		await run(now - MINUTE);
@@ -1043,6 +1176,20 @@ describe("manual entries", () => {
 			}),
 			{ ...env, MANUAL_KEY: KEY } as Env,
 		);
+
+	it("refreshes a cached page after a manual incident is posted", async () => {
+		const empty = await worker.fetch(new Request("https://status.test/"), env);
+		expect(await empty.text()).toContain("Not checked yet");
+		const posted = await signed({
+			kind: "incident",
+			service: "track",
+			text: "Customers can't sign in.",
+		});
+		expect(posted.status).toBe(201);
+		const html = await (await worker.fetch(new Request("https://status.test/"), env)).text();
+		expect(html).toContain("manual incident since");
+		expect(html).toContain("Customers can't sign in.");
+	});
 
 	it("is off without a key, and refuses a wrong one", async () => {
 		const off = await worker.fetch(

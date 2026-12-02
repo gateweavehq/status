@@ -17,7 +17,8 @@ export interface StatusCacheEnv extends BrandEnv {
 	SERVICES: unknown;
 }
 
-type Kind = "page" | "json";
+type Kind = "page" | "paused-page" | "json";
+const KINDS: readonly Kind[] = ["page", "paused-page", "json"];
 
 const SNAPSHOT_MS = 5 * MINUTE;
 const SNAPSHOT_STORAGE_CACHE_CONTROL = "public, max-age=0, s-maxage=300";
@@ -50,7 +51,7 @@ function responseFor(kind: Kind, data: StatusData, env: StatusCacheEnv): Respons
 			},
 		});
 	}
-	return new Response(renderPage(data, brandOf(env)), {
+	return new Response(renderPage(data, brandOf(env), kind === "paused-page"), {
 		headers: {
 			...PAGE_HEADERS,
 			"content-type": "text/html; charset=utf-8",
@@ -67,7 +68,7 @@ function snapshotForStorage(response: Response): Response {
 	return new Response(response.body, { status: response.status, headers });
 }
 
-/** Renders the minute once after the cron and replaces both cached answers for that minute. */
+/** Renders the minute once after the cron and replaces every cached answer for that minute. */
 export async function writeStatusCache(
 	env: StatusCacheEnv,
 	at: number,
@@ -75,14 +76,15 @@ export async function writeStatusCache(
 ): Promise<void> {
 	const data = await statusData(env, at);
 	const minute = Math.floor(at / MINUTE);
-	const page = responseFor("page", data, env);
-	const json = responseFor("json", data, env);
-	await Promise.all([
-		caches.default.put(keyOf("page", minute, host), page.clone()),
-		caches.default.put(keyOf("json", minute, host), json.clone()),
-		caches.default.put(snapshotKeyOf("page", host), snapshotForStorage(page)),
-		caches.default.put(snapshotKeyOf("json", host), snapshotForStorage(json)),
-	]);
+	await Promise.all(
+		KINDS.flatMap((kind) => {
+			const response = responseFor(kind, data, env);
+			return [
+				caches.default.put(keyOf(kind, minute, host), response.clone()),
+				caches.default.put(snapshotKeyOf(kind, host), snapshotForStorage(response)),
+			];
+		}),
+	);
 }
 
 /** Drops the current and neighbouring minute's entries. Tests use it beside their database reset. */
@@ -91,9 +93,9 @@ export async function clearStatusCache(host: string, at = Date.now()): Promise<v
 	minuteReads.clear();
 	await Promise.all([
 		...[minute - 1, minute, minute + 1].flatMap((which) =>
-			(["page", "json"] as const).map((kind) => caches.default.delete(keyOf(kind, which, host))),
+			KINDS.map((kind) => caches.default.delete(keyOf(kind, which, host))),
 		),
-		...(["page", "json"] as const).map((kind) => caches.default.delete(snapshotKeyOf(kind, host))),
+		...KINDS.map((kind) => caches.default.delete(snapshotKeyOf(kind, host))),
 	]);
 }
 
@@ -162,7 +164,7 @@ export async function cachedStatus(
 	const write = Promise.all([
 		caches.default.put(key, response.clone()),
 		caches.default.put(snapshotKeyOf(kind, host), snapshotForStorage(response.clone())),
-	]).catch((error: unknown) => {
+	]).catch(() => {
 		console.error(JSON.stringify({ statusCache: "write-failed" }));
 	});
 	if (ctx) ctx.waitUntil(write);

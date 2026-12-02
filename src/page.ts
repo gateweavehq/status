@@ -110,8 +110,8 @@ function incidentItem(incident: IncidentView, now: number): string {
 	return `<li class="${open ? "open" : "closed"} ${incident.kind}"><p><strong>${esc(incident.name)}</strong> ${esc(what)}</p>${error}</li>`;
 }
 
-/** The status page. It loads nothing else, and reloads itself every minute. */
-export function renderPage(data: StatusData, brand: Brand = brandOf({})): string {
+/** The status page. It loads nothing else, and reloads every minute unless paused. */
+export function renderPage(data: StatusData, brand: Brand = brandOf({}), paused = false): string {
 	const checked = data.services
 		.map((s) => s.checkedAt)
 		.filter((at): at is number => at !== null)
@@ -125,7 +125,7 @@ export function renderPage(data: StatusData, brand: Brand = brandOf({})): string
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="60">
+${paused ? "" : '<meta http-equiv="refresh" content="60">'}
 <title>${esc(brand.name)}</title>
 <meta name="description" content="${esc(brand.description)}">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -133,7 +133,7 @@ export function renderPage(data: StatusData, brand: Brand = brandOf({})): string
 </head>
 <body>
 <main>
-<header>${brand.homeUrl ? `<a class="brand" href="${esc(brand.homeUrl)}">${FAVICON}<span>${esc(brand.name)}</span></a>` : `<span class="brand">${FAVICON}<span>${esc(brand.name)}</span></span>`}</header>
+<header>${brand.homeUrl ? `<a class="brand" href="${esc(brand.homeUrl)}">${FAVICON}<span>${esc(brand.name)}</span></a>` : `<span class="brand">${FAVICON}<span>${esc(brand.name)}</span></span>`}<a class="refresh-control" href="${paused ? "/" : "/?refresh=off"}">${paused ? "Resume auto-refresh" : "Pause auto-refresh"}</a></header>
 <section class="banner ${data.status}" role="status"><span class="dot"></span><div><h1>${esc(headline(data))}</h1><p>${checked === undefined ? "Not checked yet" : `Checked at ${clock(checked)} UTC, ${when(checked)}`}</p></div></section>
 <section class="services">${data.services.map((s) => serviceCard(s, data.now)).join("\n")}</section>
 <section><h2 class="heading">Incidents</h2>${incidents}</section>
@@ -185,9 +185,10 @@ body {
 }
 main { max-width: 760px; margin: 0 auto; padding: 32px 16px 48px; }
 a { color: inherit; }
-header { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; }
+header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
 .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; text-decoration: none; }
 .brand svg { width: 26px; height: 26px; }
+.refresh-control { font-size: 13px; }
 h1, h2 { margin: 0; }
 .banner {
 	display: flex; align-items: center; gap: 14px;

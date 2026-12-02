@@ -54,7 +54,8 @@ which runs this code.
   its planned time without changing the health. Manual incidents alert as incidents do; maintenance
   windows do not, and neither is filed in Track.
 - **The page** shows each service's state, the last 90 days, and the incidents of the last 30. It
-  loads nothing else and reloads every minute. `/api/status` has the same data as JSON.
+  loads nothing else and reloads every minute unless you pause auto-refresh. `/api/status` has the
+  same data as JSON.
 - **What it keeps:** each check for a week, each day's counts and the incidents for good. No
   answer's body is kept or shown, only its status and how long it took.
 

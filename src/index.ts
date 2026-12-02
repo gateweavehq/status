@@ -29,7 +29,15 @@ export default {
 		}
 		switch (url.pathname) {
 			case "/":
-				return cachedStatus(env, "page", url.host, ctx);
+				return cachedStatus(
+					env,
+					url.searchParams.getAll("refresh").length === 1 &&
+						url.searchParams.get("refresh") === "off"
+						? "paused-page"
+						: "page",
+					url.host,
+					ctx,
+				);
 			case "/api/status":
 				return cachedStatus(env, "json", url.host, ctx);
 			// For a monitor outside Cloudflare, which sees only the status code (and on UptimeRobot's free

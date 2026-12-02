@@ -931,6 +931,55 @@ describe("the error watch", () => {
 
 describe("the page", () => {
 	const page = async (path = "/") => worker.fetch(new Request(`https://status.test${path}`), env);
+	const cacheKey = (kind: string, minute: number) =>
+		new Request(`https://status.test/__status-cache/${kind}/${minute}`);
+
+	it("reloads by default and offers a pause link, while paused pages offer a resume link", async () => {
+		const normal = await (await page()).text();
+		expect(normal).toContain('<meta http-equiv="refresh" content="60">');
+		expect(normal).toContain(
+			'<a class="refresh-control" href="/?refresh=off">Pause auto-refresh</a>',
+		);
+
+		const paused = await (await page("/?refresh=off")).text();
+		expect(paused).not.toContain('http-equiv="refresh"');
+		expect(paused).toContain('<a class="refresh-control" href="/">Resume auto-refresh</a>');
+	});
+
+	it("keeps page variants separate and normalizes unrelated queries", async () => {
+		const minute = Math.floor(Date.now() / MINUTE);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(minute * MINUTE + 1000);
+		const batch = vi.spyOn(env.DB, "batch");
+		try {
+			const paused = await (await page("/?other=one&refresh=off")).text();
+			const normal = await (await page("/?refresh=on")).text();
+			expect(paused).not.toContain('http-equiv="refresh"');
+			expect(normal).toContain('<meta http-equiv="refresh" content="60">');
+			expect(await (await page("/?other=two&refresh=off")).text()).toBe(paused);
+			expect(await (await page("/?other=three")).text()).toBe(normal);
+			expect(await (await page("/?refresh=off&refresh=on")).text()).toBe(normal);
+			expect(batch).toHaveBeenCalledTimes(1);
+			expect(await (await caches.default.match(cacheKey("paused-page", minute)))?.text()).toBe(
+				paused,
+			);
+			expect(await (await caches.default.match(cacheKey("page", minute)))?.text()).toBe(normal);
+		} finally {
+			batch.mockRestore();
+			clock.mockRestore();
+		}
+	});
+
+	it("returns the same JSON for refresh queries", async () => {
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+		try {
+			const normal = await (await page("/api/status")).json();
+			expect(await (await page("/api/status?refresh=off")).json()).toEqual(normal);
+			expect(await (await page("/api/status?refresh=on&other=x")).json()).toEqual(normal);
+		} finally {
+			clock.mockRestore();
+		}
+	});
 
 	it("answers two page requests in the same minute with one D1 read", async () => {
 		await run(Date.now() - MINUTE);
@@ -1034,6 +1083,30 @@ describe("the page", () => {
 		}
 	});
 
+	it("uses only a recent paused snapshot when D1 fails", async () => {
+		const firstAt = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(firstAt);
+		try {
+			const first = await (await page("/?refresh=off")).text();
+			clock.mockReturnValue(firstAt + MINUTE);
+			const batch = vi.spyOn(env.DB, "batch").mockRejectedValue(new Error("D1 down"));
+			try {
+				const fallback = await page("/?refresh=off");
+				expect(fallback.headers.get("x-status-snapshot")).toBe("recent-location");
+				expect(fallback.headers.get("x-status-generated-at")).toBe(new Date(firstAt).toISOString());
+				expect(fallback.headers.get("cache-control")).toBe("public, max-age=5");
+				expect(await fallback.text()).toBe(first);
+				await expect(page()).rejects.toThrow("D1 down");
+				clock.mockReturnValue(firstAt + 5 * MINUTE + 1);
+				await expect(page("/?refresh=off")).rejects.toThrow("D1 down");
+			} finally {
+				batch.mockRestore();
+			}
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
 	it("keeps the minute's answer until the cron writes a newer one", async () => {
 		const empty = await page();
 		expect(await empty.text()).toContain("Not checked yet");
@@ -1061,6 +1134,11 @@ describe("the page", () => {
 			new Request("https://status.test/__status-cache/page/recent-snapshot"),
 		);
 		expect(snapshot?.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=300");
+		const paused = await caches.default.match(
+			new Request("https://status.test/__status-cache/paused-page/recent-snapshot"),
+		);
+		expect(paused?.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=300");
+		expect(await paused?.text()).not.toContain('http-equiv="refresh"');
 	});
 
 	it("says all is working, with each service's days and its share of passed checks", async () => {
@@ -1180,6 +1258,8 @@ describe("manual entries", () => {
 	it("refreshes a cached page after a manual incident is posted", async () => {
 		const empty = await worker.fetch(new Request("https://status.test/"), env);
 		expect(await empty.text()).toContain("Not checked yet");
+		const pausedEmpty = await worker.fetch(new Request("https://status.test/?refresh=off"), env);
+		expect(await pausedEmpty.text()).toContain("Not checked yet");
 		const posted = await signed({
 			kind: "incident",
 			service: "track",
@@ -1189,6 +1269,11 @@ describe("manual entries", () => {
 		const html = await (await worker.fetch(new Request("https://status.test/"), env)).text();
 		expect(html).toContain("manual incident since");
 		expect(html).toContain("Customers can't sign in.");
+		const paused = await (
+			await worker.fetch(new Request("https://status.test/?refresh=off"), env)
+		).text();
+		expect(paused).toContain("manual incident since");
+		expect(paused).not.toContain('http-equiv="refresh"');
 	});
 
 	it("is off without a key, and refuses a wrong one", async () => {

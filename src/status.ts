@@ -47,6 +47,7 @@ export interface StatusData {
 	status: Health;
 	services: ServiceStatus[];
 	incidents: IncidentView[];
+	incidentTotal: number;
 }
 
 /**
@@ -67,13 +68,16 @@ export async function statusData(
 ): Promise<StatusData> {
 	const services = servicesOf(env.SERVICES);
 	const first = dayOf(now - (DAYS - 1) * DAY);
+	const serviceIds = JSON.stringify(services.map((service) => service.id));
 	const [states, counts, incidents, openIncidents] = await env.DB.batch<unknown>([
 		env.DB.prepare("SELECT * FROM service_state"),
 		env.DB.prepare("SELECT service, day, checks, failures FROM daily WHERE day >= ?1").bind(first),
 		env.DB.prepare(
-			`SELECT * FROM incident WHERE started_at >= ?1 OR ended_at IS NULL
+			`SELECT incident.*, COUNT(*) OVER () AS total_count FROM incident
+				WHERE service IN (SELECT value FROM json_each(?2))
+				AND (started_at >= ?1 OR ended_at IS NULL)
 				ORDER BY (ended_at IS NULL) DESC, started_at DESC, id DESC LIMIT 20`,
-		).bind(now - INCIDENT_DAYS * DAY),
+		).bind(now - INCIDENT_DAYS * DAY, serviceIds),
 		env.DB.prepare(
 			`SELECT service, kind, MIN(started_at) AS started_at FROM incident
 				WHERE ended_at IS NULL AND kind IN ('slow', 'manual') GROUP BY service, kind`,
@@ -88,7 +92,7 @@ export async function statusData(
 		days.set(row.day, { day: row.day, checks: row.checks, failures: row.failures });
 		countsOf.set(row.service, days);
 	}
-	const rows = (incidents?.results ?? []) as Incident[];
+	const rows = (incidents?.results ?? []) as (Incident & { total_count: number })[];
 	// Display limits must not hide an incident from the service's health.
 	const openSlow = new Map<string, number>();
 	const openManual = new Map<string, number>();
@@ -150,15 +154,14 @@ export async function statusData(
 					? "slow"
 					: "up",
 		services: views,
-		incidents: rows
-			.filter((incident) => names.has(incident.service))
-			.map((incident) => ({
-				service: incident.service,
-				name: names.get(incident.service) ?? incident.service,
-				kind: incident.kind,
-				startedAt: incident.started_at,
-				endedAt: incident.ended_at,
-				error: incident.error,
-			})),
+		incidents: rows.map((incident) => ({
+			service: incident.service,
+			name: names.get(incident.service) ?? incident.service,
+			kind: incident.kind,
+			startedAt: incident.started_at,
+			endedAt: incident.ended_at,
+			error: incident.error,
+		})),
+		incidentTotal: rows[0]?.total_count ?? 0,
 	};
 }

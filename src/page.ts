@@ -1,6 +1,13 @@
 import { type Brand, brandOf } from "./brand";
 import { SLOW_MS } from "./check";
-import type { DayCount, Health, IncidentView, ServiceStatus, StatusData } from "./status";
+import {
+	type DayCount,
+	type Health,
+	INCIDENT_DAYS,
+	type IncidentView,
+	type ServiceStatus,
+	type StatusData,
+} from "./status";
 import { clock, duration, when } from "./time";
 
 /** The page's icon: a neutral mark, with no brand. */
@@ -116,9 +123,13 @@ export function renderPage(data: StatusData, brand: Brand = brandOf({}), paused 
 		.map((s) => s.checkedAt)
 		.filter((at): at is number => at !== null)
 		.sort((a, b) => b - a)[0];
+	const incidentNotice =
+		data.incidentTotal > data.incidents.length
+			? `<p class="quiet">Showing ${data.incidents.length} of ${data.incidentTotal} incidents.</p>`
+			: "";
 	const incidents =
 		data.incidents.length === 0
-			? `<p class="quiet">No incidents in the last 30 days.</p>`
+			? `<p class="quiet">No incidents in the last ${INCIDENT_DAYS} days.</p>`
 			: `<ul class="incidents">${data.incidents.map((i) => incidentItem(i, data.now)).join("")}</ul>`;
 	return `<!doctype html>
 <html lang="en">
@@ -136,7 +147,7 @@ ${paused ? "" : '<meta http-equiv="refresh" content="60">'}
 <header>${brand.homeUrl ? `<a class="brand" href="${esc(brand.homeUrl)}">${FAVICON}<span>${esc(brand.name)}</span></a>` : `<span class="brand">${FAVICON}<span>${esc(brand.name)}</span></span>`}<a class="refresh-control" href="${paused ? "/" : "/?refresh=off"}">${paused ? "Resume auto-refresh" : "Pause auto-refresh"}</a></header>
 <section class="banner ${data.status}" role="status"><span class="dot"></span><div><h1>${esc(headline(data))}</h1><p>${checked === undefined ? "Not checked yet" : `Checked at ${clock(checked)} UTC, ${when(checked)}`}</p></div></section>
 <section class="services">${data.services.map((s) => serviceCard(s, data.now)).join("\n")}</section>
-<section><h2 class="heading">Incidents</h2>${incidents}</section>
+<section><h2 class="heading">Incidents</h2>${incidentNotice}${incidents}</section>
 <footer><p>Each service is checked every minute from Cloudflare's network. A failed check is tried again after two seconds, and two failed checks in a row make an incident. A service that takes more than ${SLOW_MS / 1000} seconds to answer five checks in a row is slow. Times are in UTC. The page and JSON can be up to one minute old in each Cloudflare location; if the database fails there, a snapshot at most five minutes old can answer instead.</p><p><a href="/api/status">JSON</a>${brand.homeUrl ? ` · <a href="${esc(brand.homeUrl)}">${esc(new URL(brand.homeUrl).host)}</a>` : ""}</p></footer>
 </main>
 </body>

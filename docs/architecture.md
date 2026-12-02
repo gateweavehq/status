@@ -76,10 +76,11 @@ No checked service's response body is stored.
 
 ## Page and API
 
-`src/status.ts` reads D1 for current states, the last 90 UTC days of counts, and up to 20 recent
-incidents from the last 30 days plus open ones. A service with no check in five minutes is
-`unknown`. `src/page.ts` renders the HTML on the server. It loads no outside script, font or
-image and reloads every minute.
+`src/status.ts` reads D1 for current states, the last 90 UTC days of counts, and up to 20 incidents
+for configured services from the last 30 days or still open. Open incidents come first; the query
+also counts all eligible incidents as `incidentTotal` before the cap. A service with no check in
+five minutes is `unknown`. `src/page.ts` renders the HTML on the server. It loads no outside script,
+font or image and reloads every minute.
 
 `src/index.ts` serves `GET` and `HEAD` for `/`, `/api/status` (the same data as JSON),
 `/api/fresh` and `/favicon.svg`, and the signed `POST /api/manual` above. `/api/fresh` is for a monitor outside Cloudflare, which reads only

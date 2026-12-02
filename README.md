@@ -53,9 +53,10 @@ which runs this code.
   a manual incident makes its service down until it is ended, and a maintenance window is shown for
   its planned time without changing the health. Manual incidents alert as incidents do; maintenance
   windows do not, and neither is filed in Track.
-- **The page** shows each service's state, the last 90 days, and the incidents of the last 30. It
-  loads nothing else and reloads every minute unless you pause auto-refresh. `/api/status` has the
-  same data as JSON.
+- **The page** shows each service's state, the last 90 days, and up to 20 incidents for configured
+  services from the last 30 days or still open. It notes when more qualify. It loads nothing else
+  and reloads every minute unless you pause auto-refresh. `/api/status` has the same data as JSON,
+  with `incidentTotal` giving the number that qualify before the display cap.
 - **What it keeps:** each check for a week, each day's counts and the incidents for good. No
   answer's body is kept or shown, only its status and how long it took.
 

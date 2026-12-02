@@ -1177,6 +1177,92 @@ describe("the page", () => {
 		]);
 	});
 
+	it("counts eligible incidents before the cap and excludes retired services", async () => {
+		const now = T0;
+		const day = 24 * 60 * MINUTE;
+		const insert = env.DB.prepare(
+			"INSERT INTO incident (service, started_at, ended_at, kind) VALUES (?1, ?2, ?3, 'down')",
+		);
+		await env.DB.batch([
+			insert.bind("site", now - 31 * day, null),
+			...Array.from({ length: 22 }, (_, index) =>
+				insert.bind("site", now - index * MINUTE, now - index * MINUTE + 1),
+			),
+			...Array.from({ length: 6 }, (_, index) => insert.bind("retired", now + index, null)),
+			insert.bind("site", now - 31 * day, now - 30 * day),
+		]);
+		await clearStatusCache("status.test", now);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			const data = await (await page("/api/status")).json<{
+				incidentTotal: number;
+				incidents: { service: string; startedAt: number; endedAt: number | null }[];
+			}>();
+			expect(data.incidentTotal).toBe(23);
+			expect(data.incidents).toHaveLength(20);
+			expect(data.incidents.map((incident) => incident.startedAt)).toEqual([
+				now - 31 * day,
+				...Array.from({ length: 19 }, (_, index) => now - index * MINUTE),
+			]);
+			expect(data.incidents[0]).toMatchObject({ service: "site", endedAt: null });
+			const html = await (await page()).text();
+			expect(html).toContain("Showing 20 of 23 incidents.");
+			expect(html.match(/<li class="(?:open|closed) down">/g)).toHaveLength(20);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("omits the truncation note when exactly 20 incidents qualify", async () => {
+		const now = T0;
+		const insert = env.DB.prepare(
+			"INSERT INTO incident (service, started_at, ended_at) VALUES ('site', ?1, ?2)",
+		);
+		await env.DB.batch(
+			Array.from({ length: 20 }, (_, index) => insert.bind(now - index * MINUTE, now)),
+		);
+		await clearStatusCache("status.test", now);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			const data = await (await page("/api/status")).json<{
+				incidentTotal: number;
+				incidents: unknown[];
+			}>();
+			expect(data.incidentTotal).toBe(20);
+			expect(data.incidents).toHaveLength(20);
+			expect(await (await page()).text()).not.toContain("Showing 20 of");
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("reports zero and the empty state when no configured incident qualifies", async () => {
+		const now = T0;
+		const day = 24 * 60 * MINUTE;
+		const insert = env.DB.prepare(
+			"INSERT INTO incident (service, started_at, ended_at) VALUES (?1, ?2, ?3)",
+		);
+		await env.DB.batch([
+			insert.bind("site", now - 31 * day, now - 30 * day),
+			insert.bind("retired", now, null),
+		]);
+		await clearStatusCache("status.test", now);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			const data = await (await page("/api/status")).json<{
+				incidentTotal: number;
+				incidents: unknown[];
+			}>();
+			expect(data.incidentTotal).toBe(0);
+			expect(data.incidents).toEqual([]);
+			const html = await (await page()).text();
+			expect(html).toContain("No incidents in the last 30 days.");
+			expect(html).not.toContain("Showing ");
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
 	it("names what is slow, with how long it took, and lists the spell", async () => {
 		const now = Date.now();
 		await answer(TRACK, { delay: SLOW + 150 });

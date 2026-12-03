@@ -31,6 +31,8 @@ export const QUIET_MS = 6 * HOUR;
 const KEEP_MS = 90 * 24 * HOUR;
 /** Every analytics list is read with this limit; a full answer may have been cut off. */
 const GRAPHQL_LIMIT = 1000;
+/** Leave room for the service checks and D1 operations in the same scheduled invocation. */
+const MAX_ANALYTICS_READS = 31;
 
 const ID = /^[0-9a-f]{32}$/;
 const HOST = /^[a-z0-9.-]{1,253}$/;
@@ -325,14 +327,15 @@ function bucketsOf(answer: Answer, watch: ErrorWatch): Bucket[] {
 	return [...rows.values()];
 }
 
-/** Asks the analytics about one stretch of minute buckets. */
-async function readBuckets(
+/** A full page may be truncated and must be replaced with narrower reads. */
+async function readBucketPage(
 	watch: ErrorWatch,
 	token: string,
 	start: number,
 	end: number,
 	send: typeof fetch,
-): Promise<Bucket[]> {
+	signal: AbortSignal,
+): Promise<Bucket[] | null> {
 	let answer: Answer;
 	try {
 		const response = await send("https://api.cloudflare.com/client/v4/graphql", {
@@ -347,7 +350,7 @@ async function readBuckets(
 					end: new Date(end).toISOString(),
 				},
 			}),
-			signal: AbortSignal.timeout(20_000),
+			signal,
 		});
 		if (!response.ok) {
 			await response.body?.cancel();
@@ -364,19 +367,91 @@ async function readBuckets(
 		throw new WatchError(`The analytics API refused the query: ${message}`);
 	}
 	const viewer = answer.data?.viewer;
-	const account = viewer?.accounts?.[0];
-	const zone = viewer?.zones?.[0];
+	const account = watch.scripts.length ? viewer?.accounts?.[0] : undefined;
+	const zone = watch.hosts.length ? viewer?.zones?.[0] : undefined;
 	if (
 		[
 			account?.workersInvocationsAdaptive,
 			account?.durableObjectsInvocationsAdaptiveGroups,
 			zone?.all,
 			zone?.failed,
-		].some((rows) => rows?.length === GRAPHQL_LIMIT)
+		].some((rows) => rows && rows.length >= GRAPHQL_LIMIT)
 	) {
-		throw new WatchError(`The analytics answer reached its ${GRAPHQL_LIMIT}-row limit.`);
+		return null;
 	}
 	return bucketsOf(answer, watch);
+}
+
+type WatchTarget = { list: "hosts" | "scripts"; name: string };
+
+/** Keep the usual single request and discard a service's rows if its reads cannot be completed. */
+async function readBuckets(
+	watch: ErrorWatch,
+	token: string,
+	start: number,
+	end: number,
+	send: typeof fetch,
+) {
+	const signal = AbortSignal.timeout(20_000);
+	let reads = 0;
+	const read = (scope: ErrorWatch, from: number, to: number) => {
+		if (reads >= MAX_ANALYTICS_READS || signal.aborted) return Promise.resolve(null);
+		reads += 1;
+		return readBucketPage(scope, token, from, to, send, signal);
+	};
+	const whole = await read(watch, start, end);
+	if (whole !== null) return { watch, buckets: whole, incomplete: false };
+
+	// Split on minute boundaries so a bucket is never shared between the two pages.
+	async function readHalves(scope: ErrorWatch, from: number, to: number): Promise<Bucket[] | null> {
+		const offset = Math.floor((to - from) / (2 * MINUTE)) * MINUTE;
+		if (offset === 0 || reads >= MAX_ANALYTICS_READS) return null;
+		const middle = from + offset;
+		const first = (await read(scope, from, middle)) ?? (await readHalves(scope, from, middle));
+		if (first === null) return null;
+		const second = (await read(scope, middle, to)) ?? (await readHalves(scope, middle, to));
+		return second === null ? null : first.concat(second);
+	}
+
+	const targets: WatchTarget[] = [];
+	for (const list of ["hosts", "scripts"] as const) {
+		for (const name of new Set(watch[list])) targets.push({ list, name });
+	}
+	const covered: ErrorWatch = { ...watch, hosts: [], scripts: [] };
+	const buckets: Bucket[] = [];
+	const complete = (group: WatchTarget[], page: Bucket[]) => {
+		for (const { list, name } of group) covered[list].push(name);
+		for (const bucket of page) buckets.push(bucket);
+	};
+
+	// Give every group a chance to finish before spending more reads on a busy service.
+	const pending = [targets];
+	const busy: { group: WatchTarget[]; scope: ErrorWatch }[] = [];
+	for (const group of pending) {
+		const scope: ErrorWatch = { ...watch, hosts: [], scripts: [] };
+		for (const { list, name } of group) scope[list].push(name);
+		const page = group === targets ? null : await read(scope, start, end);
+		if (page !== null) {
+			complete(group, page);
+		} else if (group.length > 1 && reads < MAX_ANALYTICS_READS && !signal.aborted) {
+			const midpoint = Math.ceil(group.length / 2);
+			pending.push(group.slice(0, midpoint), group.slice(midpoint));
+		} else {
+			busy.push({ group, scope });
+		}
+	}
+
+	let incomplete = false;
+	for (const { group, scope } of busy) {
+		const page = group.length === 1 ? await readHalves(scope, start, end) : null;
+		if (page === null) incomplete = true;
+		else complete(group, page);
+	}
+	for (const list of ["hosts", "scripts"] as const) {
+		const observed = new Set(covered[list]);
+		covered[list] = [...new Set(watch[list])].filter((name) => observed.has(name));
+	}
+	return { watch: covered, buckets, incomplete };
 }
 
 interface StoredBucket {
@@ -563,6 +638,10 @@ export interface WatchReport {
 	alerted: string[];
 }
 
+function watchFailure(windowEnd: number, text: string): Finding {
+	return { key: "watch", errors: 0, total: 0, windowEnd, text };
+}
+
 /**
  * Runs the watch on the quarter hours, and alerts about what crossed the line and hasn't alerted
  * in the last six hours. `alert` sends one message, and throws when it couldn't.
@@ -591,23 +670,23 @@ export async function watchErrors(
 	let changedBuckets: Bucket[] = [];
 	try {
 		const read = await readBuckets(watch, env.ANALYTICS_TOKEN, queryStart, end, send);
-		const merged = await mergeBuckets(db, read, queryStart, end);
+		const merged = await mergeBuckets(db, read.buckets, queryStart, end);
 		changedBuckets = merged.changed;
 		findings = [
-			...findingsInWindow(watch, merged.rows, start - WINDOW_MS, start),
-			...findingsInWindow(watch, merged.rows, start, end),
+			...findingsInWindow(read.watch, merged.rows, start - WINDOW_MS, start),
+			...findingsInWindow(read.watch, merged.rows, start, end),
 		];
+		if (read.incomplete) {
+			findings.push(
+				watchFailure(
+					end,
+					`The error watch couldn't read every service after reaching the analytics ${GRAPHQL_LIMIT}-row limit.`,
+				),
+			);
+		}
 	} catch (error) {
 		if (!(error instanceof WatchError)) throw error;
-		findings = [
-			{
-				key: "watch",
-				errors: 0,
-				total: 0,
-				windowEnd: end,
-				text: `The error watch couldn't run: ${error.message}`,
-			},
-		];
+		findings = [watchFailure(end, `The error watch couldn't run: ${error.message}`)];
 	}
 	const recent = new Set(
 		(
@@ -671,8 +750,8 @@ export async function watchErrors(
 						`INSERT INTO error_watch_bucket (bucket_start, kind, name, status, requests, errors)
 							VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 							ON CONFLICT (bucket_start, kind, name, status) DO UPDATE SET
-								requests = excluded.requests,
-								errors = excluded.errors`,
+								requests = MAX(error_watch_bucket.requests, excluded.requests),
+								errors = MAX(error_watch_bucket.errors, excluded.errors)`,
 					)
 					.bind(row.bucketStart, row.kind, row.name, row.status, row.requests, row.errors),
 			);

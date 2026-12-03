@@ -887,7 +887,7 @@ describe("the error watch", () => {
 		]);
 	});
 
-	it("refuses a full analytics page instead of trusting cut-off rows", async () => {
+	it("keeps complete services when another service's analytics cannot be split further", async () => {
 		const { sent, watch } = watcher();
 		const minute = new Date(Q - LAG_MS - MINUTE).toISOString();
 		const full = Array.from({ length: 1000 }, () => ({
@@ -906,13 +906,113 @@ describe("the error watch", () => {
 						durableObjectsInvocationsAdaptiveGroups: [],
 					},
 				],
-				zones: [{ all: [], failed: [] }],
+				zones: [
+					{
+						all: [
+							{
+								count: 100,
+								dimensions: { clientRequestHTTPHost: "track.test", datetimeMinute: minute },
+							},
+						],
+						failed: [
+							{
+								count: 12,
+								dimensions: {
+									clientRequestHTTPHost: "track.test",
+									edgeResponseStatus: 500,
+									datetimeMinute: minute,
+								},
+							},
+						],
+					},
+				],
 			},
 		};
 		await answer(GRAPHQL, { body: JSON.stringify({ data, errors: null }) });
 		const report = await watch(Q);
-		expect(report.findings.map((finding) => finding.key)).toEqual(["watch"]);
+		expect(report.findings.map(({ key, errors, total }) => [key, errors, total])).toEqual([
+			["http:track.test", 12, 100],
+			["watch", 0, 0],
+		]);
+		expect(report.alerted).toEqual(["http:track.test", "watch"]);
 		expect(sent[0]?.text).toContain("1000-row limit");
+		expect(await rows("SELECT DISTINCT name FROM error_watch_bucket")).toEqual([
+			{ name: "track.test" },
+		]);
+	});
+
+	it("replaces a full service page with disjoint minute ranges", async () => {
+		const middle = Q - LAG_MS - WINDOW_MS;
+		const start = middle - WINDOW_MS;
+		const end = middle + WINDOW_MS;
+		const ranges: [number, number][] = [];
+		const send: typeof fetch = async (_url, init) => {
+			const request = JSON.parse(String(init?.body)) as {
+				variables: { start: string; end: string };
+			};
+			const from = Date.parse(request.variables.start);
+			const to = Date.parse(request.variables.end);
+			ranges.push([from, to]);
+			const matches = [middle - MINUTE, middle].filter((minute) => minute >= from && minute < to);
+			const invocations = matches.map((minute) => ({
+				dimensions: {
+					scriptName: "track-worker",
+					status: "internalError",
+					datetimeMinute: new Date(minute).toISOString(),
+				},
+				sum: { requests: 12, errors: 12 },
+			}));
+			return Response.json({
+				data: {
+					viewer: {
+						accounts: [
+							{
+								workersInvocationsAdaptive:
+									matches.length > 1
+										? Array.from({ length: 1_000 }, () => invocations[0])
+										: invocations,
+							},
+						],
+					},
+				},
+			});
+		};
+		const report = await watchErrors(
+			{
+				...watchEnv(),
+				ERROR_WATCH: { account: "0".repeat(32), zone: "1".repeat(32), scripts: ["track-worker"] },
+			},
+			Q,
+			async () => {},
+			send,
+		);
+		expect(ranges).toEqual([
+			[start, end],
+			[start, middle],
+			[middle, end],
+		]);
+		expect(report.findings.map(({ key, windowEnd, errors }) => [key, windowEnd, errors])).toEqual([
+			["worker-errors:track-worker", middle, 12],
+			["worker-errors:track-worker", end, 12],
+		]);
+		expect(report.alerted).toEqual(["worker-errors:track-worker"]);
+	});
+
+	it("takes the larger stored bucket counts even when they change before the batch", async () => {
+		const minute = Q - LAG_MS - MINUTE;
+		await analytics({ workers: { "track-worker": { internalError: [100, 20] } } });
+		const report = await watchErrors(watchEnv(), Q, async () => {
+			await env.DB.prepare(
+				`INSERT INTO error_watch_bucket (bucket_start, kind, name, status, requests, errors)
+					VALUES (?1, 'worker', 'track-worker', 'internalError', 140, 15)`,
+			)
+				.bind(minute)
+				.run();
+		});
+		expect(report.alerted).toEqual(["worker-errors:track-worker"]);
+		expect(await rows("SELECT requests, errors FROM error_watch_bucket")).toEqual([
+			{ requests: 140, errors: 20 },
+		]);
 	});
 
 	it("tries again on the next quarter hour when the alert couldn't go", async () => {

@@ -9,6 +9,7 @@
 		"node": ">=22.13"
 	},
 	"scripts": {
+		"prepare": "node scripts/secret-scan/install-hook.mjs",
 		"typecheck": "wrangler types && tsc && tsc -p test",
 		"test": "vitest run",
 		"check": "biome check",

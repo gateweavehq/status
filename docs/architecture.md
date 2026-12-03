@@ -68,7 +68,9 @@ The append-only migrations in `migrations/` define:
 - `service_state`: the last state, failure streak, times and last short error.
 - `incident`: outage, slow, manual and maintenance start and end times, alert times, and Track issue
   and retry progress. Only outages and slow incidents are filed in Track; maintenance is never emailed.
-- `error_alert`: error-watch findings and send times, kept for 90 days.
+- `error_alert`: error-watch findings, queued deliveries and send times, kept for 90 days.
+  A refused send is retried for three days, including after its analytics window has passed.
+  A send whose reservation remains after an interruption needs reconciliation before another attempt.
 - `error_watch_bucket`: minute buckets the error watch has already counted, kept only while the
   overlapping rereads need them.
 

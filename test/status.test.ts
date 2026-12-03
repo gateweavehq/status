@@ -1,7 +1,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src";
-import { messageFor } from "../src/alerts";
+import { ALERT_RETRY_MS, messageFor } from "../src/alerts";
 import { brandOf, userAgentOf } from "../src/brand";
 import { checkOnce, check as checkService } from "../src/check";
 import { ConfigError, type Service, servicesOf } from "../src/config";
@@ -1001,14 +1001,19 @@ describe("the error watch", () => {
 	it("takes the larger stored bucket counts even when they change before the batch", async () => {
 		const minute = Q - LAG_MS - MINUTE;
 		await analytics({ workers: { "track-worker": { internalError: [100, 20] } } });
-		const report = await watchErrors(watchEnv(), Q, async () => {
+		const originalBatch = env.DB.batch.bind(env.DB);
+		const batch = vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
 			await env.DB.prepare(
 				`INSERT INTO error_watch_bucket (bucket_start, kind, name, status, requests, errors)
 					VALUES (?1, 'worker', 'track-worker', 'internalError', 140, 15)`,
 			)
 				.bind(minute)
 				.run();
+			return originalBatch(statements);
 		});
+		const report = await watchErrors(watchEnv(), Q, async () => {}).finally(() =>
+			batch.mockRestore(),
+		);
 		expect(report.alerted).toEqual(["worker-errors:track-worker"]);
 		expect(await rows("SELECT requests, errors FROM error_watch_bucket")).toEqual([
 			{ requests: 140, errors: 20 },
@@ -1026,6 +1031,106 @@ describe("the error watch", () => {
 		expect(await rows("SELECT key, sent_at FROM error_alert")).toEqual([
 			{ key: "http:track.test", sent_at: Q + WINDOW_MS },
 		]);
+	});
+
+	it("retries an unsent alert after its original window leaves the analytics read", async () => {
+		const { sent, state, watch } = watcher();
+		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });
+		state.refuse = true;
+		expect((await watch(Q)).alerted).toEqual([]);
+		const next = Q + 3 * WINDOW_MS;
+		await analytics({ at: next });
+		state.refuse = false;
+		const report = await watch(next);
+		expect(report.findings).toEqual([]);
+		expect(report.alerted).toEqual(["http:track.test"]);
+		expect(sent[0]?.text).toContain("12 of 100 requests");
+		expect(await rows("SELECT window_end, sent_at FROM error_alert")).toEqual([
+			{ window_end: Q - LAG_MS, sent_at: next },
+		]);
+		expect((await watch(next)).alerted).toEqual([]);
+	});
+
+	it("does not queue a window again after that window was suppressed", async () => {
+		const { sent, watch } = watcher();
+		const finding = { hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } };
+		await analytics(finding);
+		expect((await watch(Q)).alerted).toEqual(["http:track.test"]);
+		const next = Q + QUIET_MS - WINDOW_MS;
+		await analytics({ ...finding, at: next });
+		expect((await watch(next)).alerted).toEqual([]);
+
+		const expired = next + WINDOW_MS;
+		await analytics({ at: expired });
+		const reread = await watch(expired);
+		expect(reread.findings).toHaveLength(1);
+		expect(reread.alerted).toEqual([]);
+		expect(sent).toHaveLength(1);
+
+		await analytics({ ...finding, at: expired });
+		expect((await watch(expired)).alerted).toEqual(["http:track.test"]);
+		expect(sent).toHaveLength(2);
+	});
+
+	it("records the count and text of the alert that eventually goes", async () => {
+		const { sent, state, watch } = watcher();
+		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });
+		state.refuse = true;
+		expect((await watch(Q)).alerted).toEqual([]);
+		await analytics({ hosts: { "track.test": 130 }, failed: { "track.test": { 500: 24 } } });
+		state.refuse = false;
+		expect((await watch(Q + WINDOW_MS)).alerted).toEqual(["http:track.test"]);
+		expect(sent[0]?.text).toContain("24 of 130 requests");
+		expect(await rows("SELECT errors, total, text, sent_at FROM error_alert")).toEqual([
+			{
+				errors: 24,
+				total: 130,
+				text: expect.stringContaining("24 of 130 requests"),
+				sent_at: Q + WINDOW_MS,
+			},
+		]);
+	});
+
+	it("reserves a queued alert while a concurrent watch still sees it", async () => {
+		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const first = watchErrors(watchEnv(), Q, async () => {
+			started.resolve();
+			await finish.promise;
+		});
+		try {
+			await Promise.race([
+				started.promise,
+				first.then(() => {
+					throw new Error("The first watch never started its email.");
+				}),
+			]);
+			const secondSend = vi.fn(async () => {});
+			const second = await watchErrors(watchEnv(), Q, secondSend);
+			expect(second.alerted).toEqual([]);
+			expect(secondSend).not.toHaveBeenCalled();
+		} finally {
+			finish.resolve();
+			await first;
+		}
+		expect((await first).alerted).toEqual(["http:track.test"]);
+	});
+
+	it("keeps an interrupted send reserved for reconciliation", async () => {
+		await env.DB.prepare(
+			`INSERT INTO error_alert (key, window_end, errors, total, text, retry_until, send_claim)
+				VALUES ('http:track.test', ?1, 12, 100, 'Earlier alert', ?2, 'interrupted')`,
+		)
+			.bind(Q - LAG_MS - WINDOW_MS, Q + ALERT_RETRY_MS)
+			.run();
+		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });
+		const send = vi.fn(async () => {});
+		expect((await watchErrors(watchEnv(), Q, send)).alerted).toEqual([]);
+		expect(send).not.toHaveBeenCalled();
+		expect(
+			await rows("SELECT text, sent_at FROM error_alert WHERE send_claim IS NOT NULL"),
+		).toEqual([{ text: "Earlier alert", sent_at: null }]);
 	});
 });
 

@@ -1,3 +1,4 @@
+import { ALERT_RETRY_MS } from "./alerts";
 import { brandOf } from "./brand";
 import { ConfigError } from "./config";
 import { clock, HOUR, MINUTE } from "./time";
@@ -611,14 +612,97 @@ function findingsInWindow(
 	return findings;
 }
 
-/** The first finding for each key: one incident-start can cross two overlapping windows. */
-function firstPerKey(findings: Finding[]): Finding[] {
-	const seen = new Set<string>();
-	return findings.filter((finding) => {
-		if (seen.has(finding.key)) return false;
-		seen.add(finding.key);
-		return true;
-	});
+/** Record each window once. Only an unclaimed queued finding may take updated observations. */
+function recordFinding(db: D1Database, finding: Finding, at: number): D1PreparedStatement {
+	return db
+		.prepare(
+			`INSERT INTO error_alert (key, window_end, errors, total, text, subject, retry_until)
+				VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN NOT EXISTS (
+					SELECT 1 FROM error_alert WHERE key = ?1 AND (sent_at > ?7 OR retry_until > ?8)
+				) THEN ?9 END)
+				ON CONFLICT (key, window_end) DO UPDATE SET
+					errors = excluded.errors, total = excluded.total,
+					text = excluded.text, subject = excluded.subject
+				WHERE error_alert.retry_until > ?8 AND error_alert.send_claim IS NULL
+					AND excluded.errors >= error_alert.errors AND excluded.total >= error_alert.total`,
+		)
+		.bind(
+			finding.key,
+			finding.windowEnd,
+			finding.errors,
+			finding.total,
+			finding.text,
+			finding.subject ?? null,
+			at - QUIET_MS,
+			at,
+			at + ALERT_RETRY_MS,
+		);
+}
+
+interface QueuedAlert {
+	key: string;
+	window_end: number;
+	queue_order: number;
+	subject: string | null;
+	text: string;
+}
+
+/** Reserve the oldest unsent alert for each key before making the external call. */
+async function deliverAlerts(
+	db: D1Database,
+	at: number,
+	brandName: string,
+	alert: (subject: string, text: string) => Promise<void>,
+): Promise<string[]> {
+	const claim = crypto.randomUUID();
+	const { results: due } = await db
+		.prepare(
+			`UPDATE error_alert AS candidate SET send_claim = ?1
+				WHERE retry_until > ?2 AND send_claim IS NULL AND NOT EXISTS (
+					SELECT 1 FROM error_alert AS queued WHERE queued.key = candidate.key
+						AND queued.retry_until > ?2
+						AND (queued.window_end < candidate.window_end OR queued.send_claim IS NOT NULL)
+				)
+				RETURNING key, window_end, rowid AS queue_order, subject, text`,
+		)
+		.bind(claim, at)
+		.all<QueuedAlert>();
+	due.sort((a, b) => a.window_end - b.window_end || a.queue_order - b.queue_order);
+	const first = due[0];
+	if (!first) return [];
+	const subject =
+		due.length === 1
+			? (first.subject ??
+				(first.key === "watch"
+					? "The error watch couldn't run"
+					: `Errors on ${first.key.slice(first.key.indexOf(":") + 1)}`))
+			: due.some((finding) => finding.subject)
+				? `${brandName} alerts`
+				: `Errors on ${due.length} services`;
+	const text = [
+		...due.map((finding) => finding.text),
+		"",
+		"Workers Logs in the Cloudflare dashboard has the details. The same type of alert for a service can repeat after six hours.",
+		"",
+		"--",
+		`${brandName} watches errors every 15 minutes.`,
+	].join("\n");
+	try {
+		await alert(subject, text);
+	} catch {
+		await db
+			.prepare("UPDATE error_alert SET send_claim = NULL WHERE send_claim = ?1")
+			.bind(claim)
+			.run();
+		return [];
+	}
+	await db
+		.prepare(
+			"UPDATE error_alert SET sent_at = ?2, retry_until = NULL, send_claim = NULL WHERE send_claim = ?1",
+		)
+		.bind(claim, at)
+		.run();
+	return due.map((finding) => finding.key);
 }
 
 export interface WatchEnv {
@@ -634,7 +718,7 @@ export interface WatchReport {
 	/** Whether this minute was one the watch runs on, with a watch set up. */
 	ran: boolean;
 	findings: Finding[];
-	/** The findings an alert went out for; the rest alerted within the quiet time. */
+	/** The keys sent now, including any queued findings from older windows. */
 	alerted: string[];
 }
 
@@ -688,74 +772,19 @@ export async function watchErrors(
 		if (!(error instanceof WatchError)) throw error;
 		findings = [watchFailure(end, `The error watch couldn't run: ${error.message}`)];
 	}
-	const recent = new Set(
-		(
-			await db
-				.prepare("SELECT DISTINCT key FROM error_alert WHERE sent_at > ?1")
-				.bind(at - QUIET_MS)
-				.all<{ key: string }>()
-		).results.map((row) => row.key),
-	);
-	const due = firstPerKey(findings.filter((finding) => !recent.has(finding.key)));
-	let sentAt: number | null = null;
-	const first = due[0];
-	if (first) {
-		const subject =
-			due.length === 1
-				? (first.subject ??
-					(first.key === "watch"
-						? "The error watch couldn't run"
-						: `Errors on ${first.key.slice(first.key.indexOf(":") + 1)}`))
-				: due.some((finding) => finding.subject)
-					? `${brand.name} alerts`
-					: `Errors on ${due.length} services`;
-		const text = [
-			...due.map((finding) => finding.text),
-			"",
-			"Workers Logs in the Cloudflare dashboard has the details. The same type of alert for a service can repeat after six hours.",
-			"",
-			"--",
-			`${brand.name} watches errors every 15 minutes.`,
-		].join("\n");
-		try {
-			await alert(subject, text);
-			sentAt = at;
-		} catch {
-			// Kept unsent, so the next quarter hour alerts again if it still crosses the line.
-		}
-	}
-	const statements = findings.map((finding) =>
-		db
-			.prepare(
-				`INSERT INTO error_alert (key, window_end, errors, total, text, sent_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-					ON CONFLICT (key, window_end) DO UPDATE SET
-					sent_at = COALESCE(error_alert.sent_at, excluded.sent_at)`,
-			)
-			.bind(
-				finding.key,
-				finding.windowEnd,
-				finding.errors,
-				finding.total,
-				finding.text,
-				due.includes(finding) ? sentAt : null,
-			),
-	);
-	// When the email could not go, leave the buckets as they were: the next read sees the same
-	// errors again and the alert is retried instead of being deduped away.
-	if (!first || sentAt !== null) {
-		for (const row of changedBuckets) {
-			statements.push(
-				db
-					.prepare(
-						`INSERT INTO error_watch_bucket (bucket_start, kind, name, status, requests, errors)
-							VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-							ON CONFLICT (bucket_start, kind, name, status) DO UPDATE SET
-								requests = MAX(error_watch_bucket.requests, excluded.requests),
-								errors = MAX(error_watch_bucket.errors, excluded.errors)`,
-					)
-					.bind(row.bucketStart, row.kind, row.name, row.status, row.requests, row.errors),
-			);
-		}
+	const statements = findings.map((finding) => recordFinding(db, finding, at));
+	for (const row of changedBuckets) {
+		statements.push(
+			db
+				.prepare(
+					`INSERT INTO error_watch_bucket (bucket_start, kind, name, status, requests, errors)
+						VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+						ON CONFLICT (bucket_start, kind, name, status) DO UPDATE SET
+							requests = MAX(error_watch_bucket.requests, excluded.requests),
+							errors = MAX(error_watch_bucket.errors, excluded.errors)`,
+				)
+				.bind(row.bucketStart, row.kind, row.name, row.status, row.requests, row.errors),
+		);
 	}
 	statements.push(
 		db.prepare("DELETE FROM error_watch_bucket WHERE bucket_start < ?1").bind(queryStart),
@@ -763,6 +792,7 @@ export async function watchErrors(
 	if (at % (24 * HOUR) === 0) {
 		statements.push(db.prepare("DELETE FROM error_alert WHERE window_end < ?1").bind(at - KEEP_MS));
 	}
-	if (statements.length > 0) await db.batch(statements);
-	return { ran: true, findings, alerted: sentAt === null ? [] : due.map((finding) => finding.key) };
+	await db.batch(statements);
+	const alerted = await deliverAlerts(db, at, brand.name, alert);
+	return { ran: true, findings, alerted };
 }

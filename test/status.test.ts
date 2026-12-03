@@ -523,6 +523,12 @@ describe("the error watch", () => {
 		});
 		expect(last.body.query).toContain("scriptName_in: $scripts");
 		expect(last.body.query).toContain("clientRequestHTTPHost_in: $hosts");
+		for (const group of ["all", "failed"]) {
+			const filter = new RegExp(
+				`${group}: httpRequestsAdaptiveGroups\\([\\s\\S]*?filter: \\{([^}]*)\\}`,
+			).exec(last.body.query)?.[1];
+			expect(filter).toContain('requestSource: "eyeball"');
+		}
 	});
 
 	it("omits the host or script analytics query when that half is not configured", async () => {
@@ -576,6 +582,43 @@ describe("the error watch", () => {
 		expect((await watchErrors(env, Q, async () => {})).ran).toBe(false);
 	});
 
+	it("starts visitor alerts from filtered counts while keeping legacy HTTP history", async () => {
+		const { sent, watch } = watcher();
+		const minute = Q - LAG_MS - MINUTE;
+		await env.DB.batch([
+			env.DB.prepare(
+				`INSERT INTO error_watch_bucket (bucket_start, kind, name, status, requests, errors)
+					VALUES (?1, 'http-all', 'track.test', 'all', 15, 0),
+						(?1, 'http-failed', 'track.test', '504', 0, 12)`,
+			).bind(minute),
+			env.DB.prepare(
+				`INSERT INTO error_alert (key, window_end, errors, total, text, sent_at, retry_until)
+					VALUES ('http:track.test', ?1, 12, 15, 'Legacy HTTP finding', ?2, NULL),
+						('http:track.test', ?3, 12, 15, 'Legacy HTTP retry', NULL, ?4)`,
+			).bind(minute - MINUTE, Q - MINUTE, minute, Q + 2 * WINDOW_MS),
+		]);
+		await analytics({ hosts: { "track.test": 100 } });
+		expect(await watch(Q)).toEqual({ ran: true, findings: [], alerted: [] });
+		expect(sent).toHaveLength(0);
+
+		await analytics({
+			at: Q + WINDOW_MS,
+			hosts: { "track.test": 100 },
+			failed: { "track.test": { 504: 12 } },
+		});
+		const newReport = await watch(Q + WINDOW_MS);
+		expect(newReport.findings).toEqual([
+			expect.objectContaining({ key: "http-visitor:track.test", errors: 12, total: 100 }),
+		]);
+		expect(newReport.alerted).toEqual(["http-visitor:track.test"]);
+		expect(sent).toEqual([
+			{ subject: "Errors on track.test", text: expect.stringContaining("504 ×12") },
+		]);
+		expect(
+			await rows("SELECT text FROM error_alert WHERE key='http:track.test' ORDER BY window_end"),
+		).toEqual([{ text: "Legacy HTTP finding" }, { text: "Legacy HTTP retry" }]);
+	});
+
 	it("alerts when a host's 5xx cross both lines, ports and all, and not again for six hours", async () => {
 		const { sent, watch } = watcher();
 		await analytics({
@@ -589,7 +632,7 @@ describe("the error watch", () => {
 			},
 		});
 		const report = await watch(Q);
-		expect(report.findings.map((f) => f.key)).toEqual(["http:track.test"]);
+		expect(report.findings.map((f) => f.key)).toEqual(["http-visitor:track.test"]);
 		expect(await rows("SELECT DISTINCT name FROM error_watch_bucket ORDER BY name")).toEqual([
 			{ name: "site.test" },
 			{ name: "track.test" },
@@ -609,12 +652,12 @@ describe("the error watch", () => {
 			hosts: { "track.test": 150, "track.test:443": 50 },
 			failed: { "track.test": { 500: 9 }, "track.test:443": { 503: 3 } },
 		});
-		expect((await watch(Q + QUIET_MS)).alerted).toEqual(["http:track.test"]);
+		expect((await watch(Q + QUIET_MS)).alerted).toEqual(["http-visitor:track.test"]);
 		expect(
 			await rows("SELECT key, errors, total, sent_at FROM error_alert ORDER BY window_end"),
 		).toEqual([
-			{ key: "http:track.test", errors: 12, total: 200, sent_at: Q },
-			{ key: "http:track.test", errors: 12, total: 200, sent_at: Q + QUIET_MS },
+			{ key: "http-visitor:track.test", errors: 12, total: 200, sent_at: Q },
+			{ key: "http-visitor:track.test", errors: 12, total: 200, sent_at: Q + QUIET_MS },
 		]);
 	});
 
@@ -931,10 +974,10 @@ describe("the error watch", () => {
 		await answer(GRAPHQL, { body: JSON.stringify({ data, errors: null }) });
 		const report = await watch(Q);
 		expect(report.findings.map(({ key, errors, total }) => [key, errors, total])).toEqual([
-			["http:track.test", 12, 100],
+			["http-visitor:track.test", 12, 100],
 			["watch", 0, 0],
 		]);
-		expect(report.alerted).toEqual(["http:track.test", "watch"]);
+		expect(report.alerted).toEqual(["http-visitor:track.test", "watch"]);
 		expect(sent[0]?.text).toContain("1000-row limit");
 		expect(await rows("SELECT DISTINCT name FROM error_watch_bucket")).toEqual([
 			{ name: "track.test" },
@@ -1026,10 +1069,10 @@ describe("the error watch", () => {
 		state.refuse = true;
 		expect((await watch(Q)).alerted).toEqual([]);
 		state.refuse = false;
-		expect((await watch(Q + WINDOW_MS)).alerted).toEqual(["http:track.test"]);
+		expect((await watch(Q + WINDOW_MS)).alerted).toEqual(["http-visitor:track.test"]);
 		expect(sent).toHaveLength(1);
 		expect(await rows("SELECT key, sent_at FROM error_alert")).toEqual([
-			{ key: "http:track.test", sent_at: Q + WINDOW_MS },
+			{ key: "http-visitor:track.test", sent_at: Q + WINDOW_MS },
 		]);
 	});
 
@@ -1043,7 +1086,7 @@ describe("the error watch", () => {
 		state.refuse = false;
 		const report = await watch(next);
 		expect(report.findings).toEqual([]);
-		expect(report.alerted).toEqual(["http:track.test"]);
+		expect(report.alerted).toEqual(["http-visitor:track.test"]);
 		expect(sent[0]?.text).toContain("12 of 100 requests");
 		expect(await rows("SELECT window_end, sent_at FROM error_alert")).toEqual([
 			{ window_end: Q - LAG_MS, sent_at: next },
@@ -1055,7 +1098,7 @@ describe("the error watch", () => {
 		const { sent, watch } = watcher();
 		const finding = { hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } };
 		await analytics(finding);
-		expect((await watch(Q)).alerted).toEqual(["http:track.test"]);
+		expect((await watch(Q)).alerted).toEqual(["http-visitor:track.test"]);
 		const next = Q + QUIET_MS - WINDOW_MS;
 		await analytics({ ...finding, at: next });
 		expect((await watch(next)).alerted).toEqual([]);
@@ -1068,7 +1111,7 @@ describe("the error watch", () => {
 		expect(sent).toHaveLength(1);
 
 		await analytics({ ...finding, at: expired });
-		expect((await watch(expired)).alerted).toEqual(["http:track.test"]);
+		expect((await watch(expired)).alerted).toEqual(["http-visitor:track.test"]);
 		expect(sent).toHaveLength(2);
 	});
 
@@ -1079,7 +1122,7 @@ describe("the error watch", () => {
 		expect((await watch(Q)).alerted).toEqual([]);
 		await analytics({ hosts: { "track.test": 130 }, failed: { "track.test": { 500: 24 } } });
 		state.refuse = false;
-		expect((await watch(Q + WINDOW_MS)).alerted).toEqual(["http:track.test"]);
+		expect((await watch(Q + WINDOW_MS)).alerted).toEqual(["http-visitor:track.test"]);
 		expect(sent[0]?.text).toContain("24 of 130 requests");
 		expect(await rows("SELECT errors, total, text, sent_at FROM error_alert")).toEqual([
 			{
@@ -1114,13 +1157,13 @@ describe("the error watch", () => {
 			finish.resolve();
 			await first;
 		}
-		expect((await first).alerted).toEqual(["http:track.test"]);
+		expect((await first).alerted).toEqual(["http-visitor:track.test"]);
 	});
 
 	it("keeps an interrupted send reserved for reconciliation", async () => {
 		await env.DB.prepare(
 			`INSERT INTO error_alert (key, window_end, errors, total, text, retry_until, send_claim)
-				VALUES ('http:track.test', ?1, 12, 100, 'Earlier alert', ?2, 'interrupted')`,
+				VALUES ('http-visitor:track.test', ?1, 12, 100, 'Earlier alert', ?2, 'interrupted')`,
 		)
 			.bind(Q - LAG_MS - WINDOW_MS, Q + ALERT_RETRY_MS)
 			.run();

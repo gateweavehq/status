@@ -50,6 +50,10 @@ hosts and failures of configured Workers and their Durable Objects. It checks a 
 that ended two minutes earlier, and reads the whole previous window again in minute buckets. A
 bucket is attributed to its own window and merged with what earlier reads saw, so late analytics
 count once. The current threshold is ten events and 5% of requests.
+HTTP totals and failures use Cloudflare's `requestSource: "eyeball"` to measure responses sent
+to visitors. Internal Cache API misses can appear as 504 in the wider dataset. Visitor buckets and
+alert keys keep their own history, and legacy HTTP findings are retained for review through their
+original retention period. The first visitor finding can alert inside the legacy key's quiet time.
 A Durable Object's response stream disconnects are not counted. Its caller is always one of our
 Workers, and Cloudflare counts that Worker closing the stream as a disconnect of the object. The
 Agents SDK's MCP servers, such as Growth's, make one for every request they answer. A Worker that

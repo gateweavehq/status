@@ -152,7 +152,12 @@ function analyticsQuery(watch: ErrorWatch): string {
 		? `\t\tzones(filter: { zoneTag: $zone }) {
 \t\t\tall: httpRequestsAdaptiveGroups(
 \t\t\t\tlimit: ${GRAPHQL_LIMIT}
-\t\t\t\tfilter: { datetime_geq: $start, datetime_lt: $end, clientRequestHTTPHost_in: $hosts }
+\t\t\t\tfilter: {
+\t\t\t\t\tdatetime_geq: $start
+\t\t\t\t\tdatetime_lt: $end
+\t\t\t\t\trequestSource: "eyeball"
+\t\t\t\t\tclientRequestHTTPHost_in: $hosts
+\t\t\t\t}
 \t\t\t) {
 \t\t\t\tcount
 \t\t\t\tdimensions { clientRequestHTTPHost datetimeMinute }
@@ -163,6 +168,7 @@ function analyticsQuery(watch: ErrorWatch): string {
 \t\t\t\t\tdatetime_geq: $start
 \t\t\t\t\tdatetime_lt: $end
 \t\t\t\t\tedgeResponseStatus_geq: 500
+\t\t\t\t\trequestSource: "eyeball"
 \t\t\t\t\tclientRequestHTTPHost_in: $hosts
 \t\t\t\t}
 \t\t\t) {
@@ -246,7 +252,8 @@ function tally(counts: Map<string, number>): string {
 
 const share = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`;
 
-type BucketKind = "http-all" | "http-failed" | "worker" | "objects";
+// Old HTTP buckets include internal requests and must never merge into visitor counts.
+type BucketKind = "http-visitor-all" | "http-visitor-failed" | "worker" | "objects";
 
 /** One minute of analytics for one host or script and status, as counted after earlier reads. */
 interface Bucket {
@@ -307,7 +314,7 @@ function bucketsOf(answer: Answer, watch: ErrorWatch): Bucket[] {
 		if (!hosts.has(hostOf(row.dimensions.clientRequestHTTPHost))) continue;
 		add({
 			bucketStart: minuteOf(row.dimensions.datetimeMinute),
-			kind: "http-all",
+			kind: "http-visitor-all",
 			name: hostOf(row.dimensions.clientRequestHTTPHost),
 			status: "all",
 			requests: row.count,
@@ -318,7 +325,7 @@ function bucketsOf(answer: Answer, watch: ErrorWatch): Bucket[] {
 		if (!hosts.has(hostOf(row.dimensions.clientRequestHTTPHost))) continue;
 		add({
 			bucketStart: minuteOf(row.dimensions.datetimeMinute),
-			kind: "http-failed",
+			kind: "http-visitor-failed",
 			name: hostOf(row.dimensions.clientRequestHTTPHost),
 			status: String(row.dimensions.edgeResponseStatus),
 			requests: 0,
@@ -489,7 +496,8 @@ async function mergeBuckets(
 		await db
 			.prepare(
 				`SELECT bucket_start, kind, name, status, requests, errors FROM error_watch_bucket
-					WHERE bucket_start >= ?1 AND bucket_start < ?2`,
+					WHERE bucket_start >= ?1 AND bucket_start < ?2
+						AND kind IN ('http-visitor-all', 'http-visitor-failed', 'worker', 'objects')`,
 			)
 			.bind(storedStart, end)
 			.all<StoredBucket>()
@@ -537,15 +545,15 @@ function findingsInWindow(
 		const statuses = new Map<string, number>();
 		for (const row of inWindow) {
 			if (row.name !== host) continue;
-			if (row.kind === "http-all") total += row.requests;
-			if (row.kind === "http-failed") {
+			if (row.kind === "http-visitor-all") total += row.requests;
+			if (row.kind === "http-visitor-failed") {
 				statuses.set(row.status, (statuses.get(row.status) ?? 0) + row.errors);
 			}
 		}
 		const errors = [...statuses.values()].reduce((sum, n) => sum + n, 0);
 		if (!over(errors, total)) continue;
 		findings.push({
-			key: `http:${host}`,
+			key: `http-visitor:${host}`,
 			errors,
 			total,
 			windowEnd: end,
@@ -647,7 +655,10 @@ interface QueuedAlert {
 	text: string;
 }
 
-/** Reserve the oldest unsent alert for each key before making the external call. */
+/**
+ * Reserve the oldest unsent alert for each key before making the external call.
+ * Legacy HTTP findings lack visitor scope and remain in history without delivery.
+ */
 async function deliverAlerts(
 	db: D1Database,
 	at: number,
@@ -658,7 +669,8 @@ async function deliverAlerts(
 	const { results: due } = await db
 		.prepare(
 			`UPDATE error_alert AS candidate SET send_claim = ?1
-				WHERE retry_until > ?2 AND send_claim IS NULL AND NOT EXISTS (
+				WHERE retry_until > ?2 AND send_claim IS NULL AND candidate.key NOT LIKE 'http:%'
+					AND NOT EXISTS (
 					SELECT 1 FROM error_alert AS queued WHERE queued.key = candidate.key
 						AND queued.retry_until > ?2
 						AND (queued.window_end < candidate.window_end OR queued.send_claim IS NOT NULL)

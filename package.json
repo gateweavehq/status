@@ -11,7 +11,7 @@
 	"scripts": {
 		"prepare": "node scripts/secret-scan/install-hook.mjs",
 		"typecheck": "wrangler types && tsc && tsc -p test",
-		"test": "vitest run",
+		"test": "vitest run && node --test scripts/check-dependency-audit.node-test.mjs",
 		"check": "biome check",
 		"format": "biome check --write",
 		"verify": "pnpm check && pnpm typecheck && pnpm test",
@@ -19,7 +19,8 @@
 		"deploy": "wrangler d1 migrations apply DB --remote --env= && wrangler deploy --env=",
 		"db:migrate:cloud": "wrangler d1 migrations apply DB --remote --env cloud",
 		"check:cloud-secrets": "node scripts/check-cloud-secrets.mjs",
-		"deploy:cloud": "pnpm run check:cloud-secrets && pnpm run db:migrate:cloud && wrangler deploy --env cloud"
+		"deploy:cloud": "pnpm run check:cloud-secrets && pnpm run db:migrate:cloud && wrangler deploy --env cloud",
+		"audit:dependencies": "node scripts/check-dependency-audit.mjs"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.9",

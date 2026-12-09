@@ -23,11 +23,11 @@
 		"audit:dependencies": "node scripts/check-dependency-audit.mjs"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.9",
-		"@cloudflare/vitest-plugin": "1.10.1",
+		"@biomejs/biome": "2.6.10",
+		"@cloudflare/vitest-plugin": "1.10.3",
 		"@types/node": "26.6.11",
 		"typescript": "7.0.2",
 		"vitest": "5.1.2",
-		"wrangler": "4.169.1"
+		"wrangler": "4.171.0"
 	}
 }

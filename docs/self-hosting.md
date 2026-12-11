@@ -21,13 +21,15 @@ environment.
 
    ```sh
    pnpm install
-   npx wrangler login
+   pnpm exec wrangler login
    ```
+
+   `pnpm exec` runs the exact Wrangler version pinned by the repository.
 
 2. Create the database and put the id it prints in `d1_databases[0].database_id`:
 
    ```sh
-   npx wrangler d1 create status
+   pnpm exec wrangler d1 create status
    ```
 
 3. Edit `wrangler.jsonc`: replace the route, the sender in `send_email` and `ALERT_FROM`, and
@@ -65,8 +67,8 @@ Plain settings go in `vars` in `wrangler.jsonc`. Only `SERVICES` is required.
 
 ## Secrets
 
-Set each with `npx wrangler secret put NAME`. For local runs keep them in `.dev.vars`, which Git
-ignores. There is no example file.
+Set each with `pnpm exec wrangler secret put NAME`. For local runs keep them in `.dev.vars`,
+which Git ignores. There is no example file.
 
 | Secret                                    | Purpose                                                                                                                                                      |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -194,6 +196,6 @@ carries the ids; the checks and alerts would still run. Set them once, before th
 this version:
 
 ```sh
-npx wrangler secret put ERROR_WATCH_ACCOUNT --env cloud
-npx wrangler secret put ERROR_WATCH_ZONE --env cloud
+pnpm exec wrangler secret put ERROR_WATCH_ACCOUNT --env cloud
+pnpm exec wrangler secret put ERROR_WATCH_ZONE --env cloud
 ```

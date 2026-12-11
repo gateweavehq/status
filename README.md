@@ -101,7 +101,7 @@ Filing incidents in Track is off until these are set, and nothing else changes w
 Make the agent member in the workspace's settings, under Agents, and put its key in:
 
 ```sh
-npx wrangler secret put TRACK_KEY
+pnpm exec wrangler secret put TRACK_KEY
 ```
 
 The agent is a member of the workspace like any other, so it needs no more than that. Set the

@@ -1531,6 +1531,15 @@ describe("the page", () => {
 		]);
 	});
 
+	it("names two down services as an English list", async () => {
+		const now = Date.now();
+		await answer(TRACK, { status: 503 });
+		await answer(SITE, { status: 503 });
+		await run(now - 2 * MINUTE);
+		await run(now - MINUTE);
+		expect(await (await page()).text()).toMatch(/<h1>\w+ and \w+ are down<\/h1>/);
+	});
+
 	it("counts eligible incidents before the cap and excludes retired services", async () => {
 		const now = T0;
 		const day = 24 * 60 * MINUTE;

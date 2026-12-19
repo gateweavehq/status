@@ -43,12 +43,18 @@ const LABEL: Record<Health, string> = {
 	unknown: "Not checked",
 };
 
+/** Joins service names as an English list: "Track and Mail", "Track, Mail, and Docs". */
+const SERVICE_LIST = new Intl.ListFormat("en-US", {
+	style: "long",
+	type: "conjunction",
+});
+
 function headline(data: StatusData): string {
 	for (const status of ["down", "slow"] as const) {
 		if (data.status !== status) continue;
 		const named = data.services.filter((s) => s.status === status);
 		if (named.length === 1 && named[0]) return `${named[0].name} is ${status}`;
-		if (named.length > 1) return `${named.map((s) => s.name).join(", ")} are ${status}`;
+		if (named.length > 1) return `${SERVICE_LIST.format(named.map((s) => s.name))} are ${status}`;
 	}
 	return HEADLINE[data.status];
 }

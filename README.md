@@ -73,7 +73,8 @@ Requirements: Node.js 24 and pnpm 12.
 | Command                 | Purpose                                                              |
 | ----------------------- | -------------------------------------------------------------------- |
 | `pnpm install`          | Install dependencies                                                 |
-| `pnpm verify`           | Lint, type-check and test, as CI does                                |
+| `pnpm verify`           | Lint, type-check and test with Node.js                               |
+| `pnpm run verify:bun`   | Check the same project with [Bun 1.5.0](docs/bun.md) and workerd     |
 | `pnpm dev`              | Run it locally; `--test-scheduled` runs checks                       |
 | `pnpm run deploy`       | Apply migrations, then deploy                                        |
 | `pnpm run deploy:cloud` | Gateweave Cloud's `cloud` environment: apply migrations, then deploy |

@@ -25,8 +25,10 @@ Gateweave Status checks Gateweave Cloud's services every minute and serves
 
 ## Commands
 
-Requirements: Node.js 24 (see `.node-version`) and pnpm 12. `pnpm verify` runs what CI runs: Biome,
-the type check and the tests. Run it before calling a change done.
+Use Node.js 24 (see `.node-version`) and pnpm 12 for the frozen install. Run `pnpm verify`
+and `pnpm run verify:bun` (Bun 1.5.0) before calling a change done. Run the two commands
+sequentially so they don't write Worker types at the same time. Keep both test lists in sync.
+The [runtime comparison](docs/bun.md) explains why Worker tests need Vitest on both paths.
 
 ## Rules
 

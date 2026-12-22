@@ -17,7 +17,8 @@ the repository has no `.dev.vars.example`. Do not commit secrets.
 
 ## Before a pull request
 
-Run `pnpm verify`. It runs Biome, the type check and the tests, as CI does. Explain the change and
+Run `pnpm verify` and then `pnpm run verify:bun` with [Bun 1.5.0](docs/bun.md).
+CI checks both runtimes. Explain the change and
 how you checked it in the pull request template. Add a new D1 migration for a schema change; never
 edit a migration already merged. Use Conventional Commits without AI attribution.
 

@@ -1637,6 +1637,13 @@ describe("the page", () => {
 		}
 	});
 
+	it("draws amber words in the darker amber, not the bright one of the bars and dots", async () => {
+		const html = await (await page()).text();
+		expect(html).toContain(".state.slow { color: var(--minor-text); }");
+		expect(html).toContain(".incidents .open.maintenance strong { color: var(--minor-text); }");
+		expect(html).not.toMatch(/[{;]\s*color: var\(--minor\)/);
+	});
+
 	it("names what is slow, with how long it took, and lists the spell", async () => {
 		const now = Date.now();
 		await answer(TRACK, { delay: SLOW + 150 });

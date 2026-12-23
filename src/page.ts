@@ -166,6 +166,8 @@ const STYLE = `
 	--accent: oklch(0.546 0.215 268);
 	--ok: oklch(0.627 0.17 149);
 	--minor: oklch(0.75 0.16 75);
+	/* Amber for words: --minor is too light to read on a light page. */
+	--minor-text: oklch(0.55 0.11 75);
 	--major: oklch(0.577 0.215 27);
 	--none: oklch(0.92 0.004 286.32);
 	color-scheme: light;
@@ -181,6 +183,7 @@ const STYLE = `
 		--accent: oklch(0.73 0.15 272);
 		--ok: oklch(0.7 0.16 149);
 		--minor: oklch(0.8 0.15 80);
+		--minor-text: var(--minor);
 		--major: oklch(0.66 0.2 25);
 		--none: oklch(1 0 0 / 12%);
 		color-scheme: dark;
@@ -221,7 +224,7 @@ h1, h2 { margin: 0; }
 .service h2 { font-size: 15px; font-weight: 600; }
 .state { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
 .state.down { color: var(--major); }
-.state.slow { color: var(--minor); }
+.state.slow { color: var(--minor-text); }
 .bars { display: grid; grid-template-columns: repeat(90, 1fr); gap: 2px; height: 30px; }
 .bar { border-radius: 2px; background: var(--none); }
 .bar.ok { background: var(--ok); }
@@ -234,7 +237,7 @@ h1, h2 { margin: 0; }
 .incidents li:first-child { border-top: 0; padding-top: 0; }
 .incidents p { margin: 0; }
 .incidents .open strong { color: var(--major); }
-.incidents .open.maintenance strong { color: var(--minor); }
+.incidents .open.maintenance strong { color: var(--minor-text); }
 .error { color: var(--muted-foreground); font-size: 13px; }
 .quiet { color: var(--muted-foreground); margin: 0; }
 footer { margin-top: 40px; color: var(--muted-foreground); font-size: 13px; }

@@ -1,4 +1,4 @@
-// Preflight of `pnpm run deploy:cloud`: refuses to go on unless the live Worker has the secrets the
+// Preflight of `bun run deploy:cloud`: refuses to go on unless the live Worker has the secrets the
 // error watch needs. It reads the secrets' names only (`wrangler secret list`), never a value, and
 // prints only the names that are missing. Nothing is changed in Cloudflare.
 import { spawnSync } from "node:child_process";

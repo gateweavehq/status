@@ -6,7 +6,8 @@
 
 <!-- Commands you ran and what you checked by hand. -->
 
-- [ ] `pnpm verify` passes
+- [ ] `bun run audit:dependencies` and `bun run verify` pass
+- [ ] New lockfile entries meet the release age policy or have a recorded exception
 - [ ] Tests cover changed behavior, where needed
 
 ## Deploy notes

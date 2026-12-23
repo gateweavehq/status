@@ -68,25 +68,25 @@ both that the page is down and that the checks behind it stopped.
 
 ## Running it
 
-Requirements: Node.js 24 and pnpm 12.
+Requirements: Node.js 24 and Bun 1.5.0.
 
-| Command                 | Purpose                                                              |
-| ----------------------- | -------------------------------------------------------------------- |
-| `pnpm install`          | Install dependencies                                                 |
-| `pnpm verify`           | Lint, type-check and test with Node.js                               |
-| `pnpm run verify:bun`   | Check the same project with [Bun 1.5.0](docs/bun.md) and workerd     |
-| `pnpm dev`              | Run it locally; `--test-scheduled` runs checks                       |
-| `pnpm run deploy`       | Apply migrations, then deploy                                        |
-| `pnpm run deploy:cloud` | Gateweave Cloud's `cloud` environment: apply migrations, then deploy |
+| Command                         | Purpose                                                           |
+| ------------------------------- | ----------------------------------------------------------------- |
+| `bun install --frozen-lockfile` | Install the exact versions in `bun.lock`                          |
+| `bun run audit:dependencies`    | Check advisories against the dependency policy                    |
+| `bun run verify`                | Lint, check types and test with [Node and Bun](docs/bun.md)       |
+| `bun run dev`                   | Run locally. Add `--test-scheduled` to run a scheduled check      |
+| `bun run deploy`                | Apply migrations and deploy your own copy                         |
+| `bun run deploy:cloud`          | Apply migrations and deploy Gateweave Cloud's `cloud` environment |
 
 See [architecture](docs/architecture.md) for how checks and incidents work, and
 [self-hosting](docs/self-hosting.md) for running your own copy.
 
 To deploy your own, follow [self-hosting](docs/self-hosting.md): create the database, replace
-the placeholders in `wrangler.jsonc` with your services, route and sender, then `pnpm run deploy`,
+the placeholders in `wrangler.jsonc` with your services, route and sender, then `bun run deploy`,
 which applies the migrations and deploys. The top level of `wrangler.jsonc` is that template. Gateweave
 Cloud's own page (status.gateweave.com) is the environment `cloud` of the same file, deployed with
-`pnpm run deploy:cloud`; the account comes from `CLOUDFLARE_ACCOUNT_ID`, and the file names no account
+`bun run deploy:cloud`; the account comes from `CLOUDFLARE_ACCOUNT_ID`, and the file names no account
 or zone.
 
 Filing incidents in Track is off until these are set, and nothing else changes without them:
@@ -102,7 +102,7 @@ Filing incidents in Track is off until these are set, and nothing else changes w
 Make the agent member in the workspace's settings, under Agents, and put its key in:
 
 ```sh
-pnpm exec wrangler secret put TRACK_KEY
+bun run wrangler secret put TRACK_KEY
 ```
 
 The agent is a member of the workspace like any other, so it needs no more than that. Set the

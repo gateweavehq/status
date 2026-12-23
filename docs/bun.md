@@ -1,52 +1,52 @@
-# Running Status checks with Bun
+# Running Status with Bun
 
-Install Node.js 24, pnpm 12 and Bun 1.5.0. Use the same checkout and dependencies for both runs.
+Use Bun 1.5.0 and Node.js 24. Install once in a clean checkout, then use the same commands as CI.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm run audit:dependencies
-pnpm verify
-pnpm run verify:bun
+bun install --frozen-lockfile
+bun run audit:dependencies
+bun run verify
 ```
 
-The Bun path runs Biome, generates local Worker types, checks the source and test TypeScript
-projects, then runs the Worker and audit tests. CI reuses the first two steps from the Node path.
-Keep pnpm as the installer. Both runtimes must see the same dependency tree.
+## Choosing a runtime
 
-## Choosing the test command
+- Bun installs the packages in `bun.lock` and runs the scripts in `package.json`.
+- Wrangler uses Node.js to generate Worker types, run the development server and deploy. Keep
+  Node on PATH. The deployed Worker runs in workerd.
+- `bun run typecheck` generates the types and runs `tsc` for the application and tests.
+  `bun run typecheck:bun` checks the same two projects with `bun check --no-script`.
+  Plain `bun run check` runs Biome.
+- `bun run test:node` and `bun run test` both use Vitest and the Cloudflare plugin. The second
+  command runs the local Vitest entry point under Bun. Both use workerd, the D1 migrations
+  and the stand-in service. Running plain `bun test` on the Worker tests skips the plugin that
+  provides `cloudflare:test`.
+- The same two commands also run the standalone tests under Node and Bun respectively.
+  Put standalone suites in `scripts/` and name them `*.node-test.mjs` so they stay outside
+  Vitest's discovery patterns. Both commands use `scripts/run-standalone.mjs`.
 
-- For Worker tests use `bun ./node_modules/vitest/vitest.mjs run`. The local Vitest entry point
-  runs under Bun. The Cloudflare plugin resolves the virtual `cloudflare:test` module, starts
-  workerd, sets up D1 migrations and connects the stand-in service. Running these files directly
-  with `bun test` skips that setup. Do not install a substitute package or mock the module.
-- For the standalone audit tests use `bun test ./scripts/check-dependency-audit.node-test.mjs`.
-  Add new standalone suites to both test scripts. Leave Worker file discovery to Vitest.
-- Use `bun check --no-script` for type checking. Plain `bun check` selects the project's
-  `check` script, which runs Biome. Keep the TypeScript checks on the Node path as a control.
+## Changing dependencies
 
-## When changing the toolchain
+Pin direct versions. Keep the 14-day release age in `bunfig.toml` and the install-script
+allowlist in `package.json`. Bun applies the age filter when resolving new versions.
+A frozen install can reuse younger entries that already exist in the lock. Review newly
+locked versions and document any approved exception on the pull request.
+The install-policy tests use a loopback registry and local package fixtures. They
+check releases on both sides of the cutoff and verify that only the two approved
+packages can run their install scripts.
 
-Compare the same revision, lockfile, generated types and test names. Check for skipped tests
-and missing files even when both commands exit successfully. Record the OS, versions, elapsed
-times and any difference in diagnostics. Test a known failure in an isolated copy. A faster
-run that misses a failure is a regression. Repeat on the target CI runner before extending
-the change to another project.
+The audit reads the unfiltered registry response from `bun audit --json`.
+Critical findings always fail. The policy requires exact dependency paths to accept a
+high finding. The raw registry report omits those paths, so high findings block a
+release until fixed. The checked-in policy has no high exceptions. A failed request
+or malformed response also stops CI.
 
-On a mismatch, reproduce with `pnpm verify` and isolate the failing suite. Keep the failure
-visible. To roll back, revert the Bun integration commit. No Worker or database change is needed.
+## Reverting the migration
 
-## First local comparison
+Revert the migration's squash commit, then use a clean checkout and its restored
+lockfile, package manager pin and CI commands. Run the audit before considering a
+release. Check the restored package manager against current advisories as well.
+No D1, binding or deployed Worker change is part of this migration.
 
-On Windows, at source revision `8a39573`, Node 24.24.0 and Bun 1.5.0 ran the same 112 Worker
-tests across three files and the same 22 standalone tests. The Vitest JSON reports matched
-by file, full test name and outcome with no skips. Both used pnpm 12.4.2, Vitest 5.1.2 and
-`@cloudflare/vitest-plugin` 1.10.3. As a negative control, running the Status Worker test
-directly with Bun's test runner failed to resolve `cloudflare:test`.
-
-Seven warm runs of the standalone suite had median wall times of 155 ms on Node and 50 ms
-on Bun, including process startup. This measurement excludes installation, linting and the
-Worker suite. Running both paths in CI adds work. Measure the complete job before making
-any decision about removing an existing check.
-
-See the [Cloudflare test runtime](https://developers.cloudflare.com/workers/testing/vitest-integration/)
-and [Bun 1.5 release notes](https://bun.com/blog/bun-v1.5).
+See [Bun installation](https://bun.com/docs/pm/cli/install#minimum-release-age),
+[install scripts](https://bun.com/docs/pm/lifecycle), [Bun audit](https://bun.com/docs/pm/cli/audit)
+and [Cloudflare's Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/).

@@ -2,8 +2,8 @@
 
 Gateweave Status runs as one Cloudflare Worker with a D1 database. The top level of
 `wrangler.jsonc` is a template: every value that belongs to you is a placeholder or a commented
-example, and it is what `pnpm run deploy` deploys. Gateweave Cloud's own page is the named
-environment `cloud` in the same file, and `pnpm run deploy:cloud` deploys that one (see
+example, and it is what `bun run deploy` deploys. Gateweave Cloud's own page is the named
+environment `cloud` in the same file, and `bun run deploy:cloud` deploys that one (see
 [Gateweave Cloud's own deployment](#gateweave-clouds-own-deployment)). The file names no Cloudflare
 account and no zone. Your account is the one you are logged in to, or `CLOUDFLARE_ACCOUNT_ID` in the
 environment.
@@ -11,7 +11,7 @@ environment.
 ## What you need
 
 - A Cloudflare account, and a domain on it for the page.
-- Node.js 24 and pnpm 12.
+- Node.js 24 and Bun 1.5.0.
 - Optional: Cloudflare Email Sending on a domain you own, for email alerts.
 - Optional: a Track workspace and an agent member's key, for incident issues.
 
@@ -20,16 +20,16 @@ environment.
 1. Install and log in:
 
    ```sh
-   pnpm install
-   pnpm exec wrangler login
+   bun install --frozen-lockfile
+   bun run wrangler login
    ```
 
-   `pnpm exec` runs the exact Wrangler version pinned by the repository.
+   `bun run` runs the exact Wrangler version pinned by the repository.
 
 2. Create the database and put the id it prints in `d1_databases[0].database_id`:
 
    ```sh
-   pnpm exec wrangler d1 create status
+   bun run wrangler d1 create status
    ```
 
 3. Edit `wrangler.jsonc`: replace the route, the sender in `send_email` and `ALERT_FROM`, and
@@ -37,15 +37,15 @@ environment.
 4. Set the secrets you need (see Secrets), then deploy:
 
    ```sh
-   pnpm run deploy
+   bun run deploy
    ```
 
-   `pnpm run deploy` applies the D1 migrations to the remote database, then deploys the Worker, so
+   `bun run deploy` applies the D1 migrations to the remote database, then deploys the Worker, so
    the cron never meets an older schema. Run it again for every update.
 
 5. Open your page. The first check runs within a minute.
 
-`pnpm verify` runs the repository's checks (Biome, the type check and the tests) before a deploy.
+`bun run verify` runs the repository's checks (Biome, the type check and the tests) before a deploy.
 
 ## Settings
 
@@ -67,7 +67,7 @@ Plain settings go in `vars` in `wrangler.jsonc`. Only `SERVICES` is required.
 
 ## Secrets
 
-Set each with `pnpm exec wrangler secret put NAME`. For local runs keep them in `.dev.vars`,
+Set each with `bun run wrangler secret put NAME`. For local runs keep them in `.dev.vars`,
 which Git ignores. There is no example file.
 
 | Secret                                    | Purpose                                                                                                                                                      |
@@ -155,7 +155,7 @@ The checks send the user agent `StatusMonitor/1`, with ` (+PAGE_URL)` when `PAGE
 versions sent `GateweaveStatus/1`). If a firewall rule or allowlist of a checked service matches the
 user agent, update it when you take this change.
 
-Pull this repository's changes and run `pnpm run deploy` again; migrations are append-only, so
+Pull this repository's changes and run `bun run deploy` again; migrations are append-only, so
 an update never rewrites yours. A copy that keeps its real values in `wrangler.jsonc` will see
 conflicts on that file: keep your values and take the new settings from the template. To keep your
 values apart from the template, put them in a named environment of the same file, as Gateweave
@@ -181,21 +181,21 @@ The next deploy of status.gateweave.com, and every one after it, is:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=<Gateweave's account id>   # PowerShell: $env:CLOUDFLARE_ACCOUNT_ID = "..."
-pnpm run deploy:cloud
+bun run deploy:cloud
 ```
 
-with Wrangler logged in to that account (or `CLOUDFLARE_API_TOKEN` set). `pnpm run deploy:cloud` runs
-`pnpm run check:cloud-secrets`, `pnpm run db:migrate:cloud` (`wrangler d1 migrations apply DB
+with Wrangler logged in to that account (or `CLOUDFLARE_API_TOKEN` set). `bun run deploy:cloud` runs
+`bun run check:cloud-secrets`, `bun run db:migrate:cloud` (`wrangler d1 migrations apply DB
 --remote --env cloud`) and then `wrangler deploy --env cloud`, so the cron never meets an older
-schema. It updates the live Worker `gateweave-status` in place. Never run plain `pnpm run deploy` for it: that deploys the template.
+schema. It updates the live Worker `gateweave-status` in place. Never run plain `bun run deploy` for it: that deploys the template.
 
-`pnpm run check:cloud-secrets` runs first and refuses to go on, changing nothing, unless the Worker
+`bun run check:cloud-secrets` runs first and refuses to go on, changing nothing, unless the Worker
 has both secrets. It reads only the secrets' names (`wrangler secret list --env cloud`), never a
 value. Without them the scheduled run would fail every minute, because `ERROR_WATCH` no longer
 carries the ids; the checks and alerts would still run. Set them once, before the first deploy of
 this version:
 
 ```sh
-pnpm exec wrangler secret put ERROR_WATCH_ACCOUNT --env cloud
-pnpm exec wrangler secret put ERROR_WATCH_ZONE --env cloud
+bun run wrangler secret put ERROR_WATCH_ACCOUNT --env cloud
+bun run wrangler secret put ERROR_WATCH_ZONE --env cloud
 ```

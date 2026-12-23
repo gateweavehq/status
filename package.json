@@ -4,26 +4,32 @@
 	"private": true,
 	"license": "AGPL-3.0-only",
 	"type": "module",
-	"packageManager": "pnpm@12.4.2",
+	"packageManager": "bun@1.5.0",
 	"engines": {
 		"node": ">=22.13"
 	},
 	"scripts": {
 		"prepare": "node scripts/secret-scan/install-hook.mjs",
 		"typecheck": "wrangler types && tsc && tsc -p test",
-		"test": "vitest run && node --test scripts/check-dependency-audit.node-test.mjs",
-		"test:bun": "bun ./node_modules/vitest/vitest.mjs run && bun test ./scripts/check-dependency-audit.node-test.mjs",
+		"test": "bun ./node_modules/vitest/vitest.mjs run && node scripts/run-standalone.mjs bun",
+		"test:node": "vitest run && node scripts/run-standalone.mjs node",
 		"typecheck:bun": "bun check --no-script -p tsconfig.json && bun check --no-script -p test/tsconfig.json",
-		"verify:bun": "pnpm check && wrangler types && pnpm run typecheck:bun && pnpm run test:bun",
 		"check": "biome check",
 		"format": "biome check --write",
-		"verify": "pnpm check && pnpm typecheck && pnpm test",
+		"verify": "bun run check && bun run typecheck && bun run typecheck:bun && bun run test:node && bun run test",
 		"dev": "wrangler dev",
 		"deploy": "wrangler d1 migrations apply DB --remote --env= && wrangler deploy --env=",
 		"db:migrate:cloud": "wrangler d1 migrations apply DB --remote --env cloud",
 		"check:cloud-secrets": "node scripts/check-cloud-secrets.mjs",
-		"deploy:cloud": "pnpm run check:cloud-secrets && pnpm run db:migrate:cloud && wrangler deploy --env cloud",
+		"deploy:cloud": "bun run check:cloud-secrets && bun run db:migrate:cloud && wrangler deploy --env cloud",
 		"audit:dependencies": "node scripts/check-dependency-audit.mjs"
+	},
+	"trustedDependencies": [
+		"esbuild",
+		"workerd"
+	],
+	"overrides": {
+		"ws@>=8.0.0 <8.23.0": "8.23.0"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.10",

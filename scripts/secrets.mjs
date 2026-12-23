@@ -1,5 +1,5 @@
 /**
- * The secrets Gateweave Cloud's deployment needs before `pnpm run deploy:cloud` may go ahead: the
+ * The secrets Gateweave Cloud's deployment needs before `bun run deploy:cloud` may go ahead: the
  * error watch reads its account and zone ids from them, because the public `wrangler.jsonc` names
  * neither. Without them every scheduled run fails (see docs/self-hosting.md).
  */

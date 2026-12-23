@@ -5,19 +5,19 @@ project rules.
 
 ## Setup
 
-Use Node.js 24 and pnpm 12. The README describes the configuration in `wrangler.jsonc`.
+Use Node.js 24 and Bun 1.5.0. The README describes the configuration in `wrangler.jsonc`.
 
 ```sh
-pnpm install
-pnpm dev
+bun install --frozen-lockfile
+bun run dev
 ```
 
-For local checks, `pnpm dev --test-scheduled` runs the cron. Keep local secrets in `.dev.vars`;
+For local checks, `bun run dev --test-scheduled` runs the cron. Keep local secrets in `.dev.vars`;
 the repository has no `.dev.vars.example`. Do not commit secrets.
 
 ## Before a pull request
 
-Run `pnpm verify` and then `pnpm run verify:bun` with [Bun 1.5.0](docs/bun.md).
+Run `bun run audit:dependencies` and `bun run verify` with [Bun 1.5.0](docs/bun.md).
 CI checks both runtimes. Explain the change and
 how you checked it in the pull request template. Add a new D1 migration for a schema change; never
 edit a migration already merged. Use Conventional Commits without AI attribution.

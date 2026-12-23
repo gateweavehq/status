@@ -1,5 +1,5 @@
 // The top level is a template for your own deployment: every value marked REPLACE is yours to set
-// before `pnpm run deploy`. docs/self-hosting.md goes through each setting. The environment
+// before `bun run deploy`. docs/self-hosting.md goes through each setting. The environment
 // `cloud` at the end is Gateweave Cloud's own deployment of the same code (status.gateweave.com).
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
@@ -73,7 +73,7 @@
 		// "TRACK_TEAM": "OPS",
 		// "TRACK_LABELS": "Operations",
 	},
-	// Gateweave's own deployment (`pnpm run deploy:cloud`) follows the convention of Track and Forms:
+	// Gateweave's own deployment (`bun run deploy:cloud`) follows the convention of Track and Forms:
 	// this public file names the environment, its Worker, its custom domain and its database's id (the
 	// id of a resource, which grants nothing), and nothing that names the account or a zone. The
 	// account is CLOUDFLARE_ACCOUNT_ID in the environment; Cloudflare finds the zone from the custom
@@ -82,7 +82,7 @@
 	// and derives its name as "<name>-cloud" ("status-cloud", a second Worker), so `cloud` states its
 	// own "name" and "routes" and repeats the other settings. It does not inherit vars and bindings
 	// (D1, send_email), so it repeats those too.
-	// `pnpm run deploy:cloud` refuses to deploy unless the live Worker has both error watch secrets.
+	// `bun run deploy:cloud` refuses to deploy unless the live Worker has both error watch secrets.
 	"env": {
 		"cloud": {
 			"name": "gateweave-status",

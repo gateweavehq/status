@@ -19,16 +19,16 @@ Gateweave Status checks Gateweave Cloud's services every minute and serves
 | `src/track.ts`   | The Track issue for each incident, and its end comment      |
 | `src/status.ts`  | What the page shows, read from D1                           |
 | `src/page.ts`    | The HTML                                                    |
-| `scripts/`       | `pnpm run deploy:cloud`'s preflight (names of secrets only) |
+| `scripts/`       | `bun run deploy:cloud`'s preflight (names of secrets only)  |
 | `migrations/`    | D1 migrations, append-only                                  |
 | `test/`          | Tests in workerd, with a stand-in for the checked services  |
 
 ## Commands
 
-Use Node.js 24 (see `.node-version`) and pnpm 12 for the frozen install. Run `pnpm verify`
-and `pnpm run verify:bun` (Bun 1.5.0) before calling a change done. Run the two commands
-sequentially so they don't write Worker types at the same time. Keep both test lists in sync.
-The [runtime comparison](docs/bun.md) explains why Worker tests need Vitest on both paths.
+Use Node.js 24 (see `.node-version`) and Bun 1.5.0. Run `bun install --frozen-lockfile`,
+`bun run audit:dependencies` and `bun run verify` in order. Keep Wrangler on Node and
+Worker tests in Vitest. The [runtime guide](docs/bun.md) explains the two test runs,
+the shared standalone test list, and how to review dependency changes.
 
 ## Rules
 
@@ -63,8 +63,8 @@ secrets `ERROR_WATCH_ACCOUNT` and `ERROR_WATCH_ZONE`. Never add an `account_id`,
 secret to this file.
 
 The next deploy of status.gateweave.com, and every one after it: with `CLOUDFLARE_ACCOUNT_ID` set to
-Gateweave's account and Wrangler logged in to it, `pnpm run deploy:cloud` (it applies the D1
-migrations with `--env cloud`, then `wrangler deploy --env cloud`). `pnpm run deploy` is the
+Gateweave's account and Wrangler logged in to it, `bun run deploy:cloud` (it applies the D1
+migrations with `--env cloud`, then `wrangler deploy --env cloud`). `bun run deploy` is the
 self-hoster's and must not be used for it. `deploy:cloud` first runs `scripts/check-cloud-secrets.mjs`,
 which refuses to deploy unless the live Worker has the secrets `ERROR_WATCH_ACCOUNT` and
 `ERROR_WATCH_ZONE` (it reads names only). Set them before the first deploy of the version that

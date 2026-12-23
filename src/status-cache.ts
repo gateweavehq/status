@@ -54,6 +54,8 @@ function responseFor(kind: Kind, data: StatusData, env: StatusCacheEnv): Respons
 	return new Response(renderPage(data, brandOf(env), kind === "paused-page"), {
 		headers: {
 			...PAGE_HEADERS,
+			// The page uses none of these features, so a script that got in cannot ask for them.
+			"permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
 			"content-type": "text/html; charset=utf-8",
 			"cache-control": STATUS_CACHE_CONTROL,
 			"x-status-cache-scope": "cloudflare-location",

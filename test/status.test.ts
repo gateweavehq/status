@@ -1502,6 +1502,9 @@ describe("the page", () => {
 		expect(response.status).toBe(200);
 		expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
 		expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+		expect(response.headers.get("permissions-policy")).toBe(
+			"camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+		);
 		const html = await response.text();
 		expect(html).toContain("All services are working");
 		expect(html).toContain("100% of checks passed");

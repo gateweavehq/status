@@ -14,8 +14,8 @@ import {
 	watchErrors,
 } from "../src/errors";
 import { type MonitorEnv, nextSlowness, QUICK_AFTER, SLOW_AFTER, tick } from "../src/monitor";
-import { percent } from "../src/page";
-import { statusData } from "../src/status";
+import { percent, renderPage } from "../src/page";
+import { type Health, statusData } from "../src/status";
 import { clearStatusCache } from "../src/status-cache";
 import { duration } from "../src/time";
 
@@ -1527,6 +1527,36 @@ describe("the page", () => {
 		expect(html).toContain("100% of checks passed");
 		expect(html.match(/class="bar /g)).toHaveLength(180);
 		expect(html.match(/class="bar ok"/g)).toHaveLength(2);
+	});
+
+	it("names every service that is down or slow, as an English list", () => {
+		const heading = (status: "down" | "slow", ...names: string[]) => {
+			const service = (name: string, health: Health) => ({
+				id: name.toLowerCase(),
+				name,
+				status: health,
+				since: T0,
+				checkedAt: T0,
+				ms: 100,
+				uptime: 1,
+				days: [],
+			});
+			const html = renderPage({
+				now: T0,
+				status,
+				services: [...names.map((name) => service(name, status)), service("Docs", "up")],
+				incidents: [],
+				incidentTotal: 0,
+			});
+			return /<h1>(.*?)<\/h1>/.exec(html)?.[1];
+		};
+		for (const status of ["down", "slow"] as const) {
+			expect(heading(status, "Track")).toBe(`Track is ${status}`);
+			expect(heading(status, "Track", "Mail")).toBe(`Track and Mail are ${status}`);
+			expect(heading(status, "Track", "Mail", "Guard")).toBe(
+				`Track, Mail, and Guard are ${status}`,
+			);
+		}
 	});
 
 	it("names what is down, and lists the incident", async () => {

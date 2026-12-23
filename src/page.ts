@@ -23,6 +23,9 @@ function esc(text: string): string {
 
 const count = (n: number) => n.toLocaleString("en-US");
 
+/** Joins names as a sentence does: `Track and Mail`, or `Track, Mail, and Guard`. */
+const nameList = new Intl.ListFormat("en-US", { style: "long", type: "conjunction" });
+
 /** `99.98%`, rounded down so a day with a failure never reads 100%. */
 export function percent(share: number): string {
 	if (share >= 1) return "100%";
@@ -48,7 +51,7 @@ function headline(data: StatusData): string {
 		if (data.status !== status) continue;
 		const named = data.services.filter((s) => s.status === status);
 		if (named.length === 1 && named[0]) return `${named[0].name} is ${status}`;
-		if (named.length > 1) return `${named.map((s) => s.name).join(", ")} are ${status}`;
+		if (named.length > 1) return `${nameList.format(named.map((s) => s.name))} are ${status}`;
 	}
 	return HEADLINE[data.status];
 }

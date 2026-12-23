@@ -6,10 +6,39 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+
+test("the lock keeps Linux binary filters and install-script metadata", async () => {
+	// Older updaters can retain the format number while stripping these fields.
+	// Parse with the same JSONC reader on both test hosts.
+	const path = fileURLToPath(new URL("../bun.lock", import.meta.url));
+	const { stdout } = await exec(
+		"bun",
+		[
+			"-e",
+			"console.log(JSON.stringify(Bun.JSONC.parse(await Bun.file(process.argv[1]).text()).packages))",
+			path,
+		],
+		{ windowsHide: true },
+	);
+	const packages = JSON.parse(stdout);
+	// Compare actual pairs. Some architectures ship only a single Linux binary.
+	for (const [name, entry] of Object.entries(packages)) {
+		if (!name.includes("-linux") || !name.includes("musl")) continue;
+		const base = name.replace("-linuxmusl-", "-linux-").replace(/-musl$/, "");
+		const other = packages[base] ? base : `${base}-gnu`;
+		if (other === name || !packages[other]) continue;
+		assert.equal(entry[2].libc, "musl", name);
+		assert.equal(packages[other][2].libc, "glibc", other);
+	}
+	for (const name of manifest.trustedDependencies) {
+		assert.equal(packages[name]?.[2].hasInstallScript, true, name);
+	}
+});
 
 async function fixture() {
 	const dir = await mkdtemp(join(tmpdir(), "status-install-"));

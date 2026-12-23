@@ -34,6 +34,13 @@ The install-policy tests use a loopback registry and local package fixtures. The
 check releases on both sides of the cutoff and verify that only the two approved
 packages can run their install scripts.
 
+An older updater can drop Linux binary filters and install-script metadata while
+leaving the lockfile format number intact. If the lock metadata test fails, start
+in a clean checkout of the target branch. Apply only the proposed manifest changes
+and run `bun install --lockfile-only --ignore-scripts` with the pinned Bun version.
+Compare package versions and integrity hashes with the proposal before verifying
+the new lock. Running the command on the damaged lock can leave it unchanged.
+
 The audit reads the unfiltered registry response from `bun audit --json`.
 Critical findings always fail. The policy requires exact dependency paths to accept a
 high finding. The raw registry report omits those paths, so high findings block a

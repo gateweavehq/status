@@ -25,7 +25,7 @@ than seven days.
 ## Incidents and alerts
 
 Two failed minutes in a row take a service down. The outage starts at the first failed minute;
-the first passing check closes it. Five passing but slow checks in a row, each taking at least
+the first passing check closes it. Five passing but slow checks in a row, each taking more than
 three seconds, open a separate slow incident from the first slow minute. Three quick checks close
 it. An outage ends a slow incident, and the outage's alert takes over.
 

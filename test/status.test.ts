@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src";
 import { ALERT_RETRY_MS, messageFor } from "../src/alerts";
 import { brandOf, userAgentOf } from "../src/brand";
-import { checkOnce, check as checkService } from "../src/check";
+import { checkOnce, check as checkService, SLOW_MS } from "../src/check";
 import { ConfigError, type Service, servicesOf } from "../src/config";
 import {
 	errorWatchOf,
@@ -13,7 +13,7 @@ import {
 	WINDOW_MS,
 	watchErrors,
 } from "../src/errors";
-import { type MonitorEnv, tick } from "../src/monitor";
+import { type MonitorEnv, nextSlowness, QUICK_AFTER, SLOW_AFTER, tick } from "../src/monitor";
 import { percent } from "../src/page";
 import { statusData } from "../src/status";
 import { clearStatusCache } from "../src/status-cache";
@@ -380,6 +380,23 @@ describe("the monitor", () => {
 			{ at: T0 + 60 * MINUTE },
 		]);
 		expect(await rows("SELECT COUNT(DISTINCT day) AS n FROM daily")).toEqual([{ n: 2 }]);
+	});
+});
+
+describe("the slow line", () => {
+	/** `count` passing checks a minute apart, each taking `ms`, newest first as `tick` reads them. */
+	const answers = (count: number, ms: number) =>
+		Array.from({ length: count }, (_, i) => ({ at: T0 + (count - 1 - i) * MINUTE, ok: true, ms }));
+
+	it("starts a spell only for answers that take more than three seconds", () => {
+		expect(SLOW_MS).toBe(3000);
+		expect(nextSlowness(answers(SLOW_AFTER, 3000), false)).toBeUndefined();
+		expect(nextSlowness(answers(SLOW_AFTER, 3001), false)).toEqual({ to: "slow", at: T0 });
+	});
+
+	it("counts an answer of exactly three seconds as in time, so it ends a spell", () => {
+		expect(nextSlowness(answers(QUICK_AFTER, 3000), true)).toEqual({ to: "quick", at: T0 });
+		expect(nextSlowness(answers(QUICK_AFTER, 3001), true)).toBeUndefined();
 	});
 });
 

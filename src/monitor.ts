@@ -51,24 +51,26 @@ export interface RecentCheck {
 /**
  * Whether a service turns slow, or quick again, after this check. `recent` holds its last checks,
  * newest first, this one included. A spell that is open ends when the service goes down instead,
- * which `tick` sees to, as the outage says more.
+ * which `tick` sees to, as the outage says more. An answer is slow when it takes more than
+ * `slowMs`, as the page and the alerts say, and in time otherwise: never both, never neither.
  */
 export function nextSlowness(
 	recent: RecentCheck[],
 	open: boolean,
 	slowMs = SLOW_MS,
 ): { to: "slow" | "quick"; at: number } | undefined {
+	const slow = (c: RecentCheck) => c.ms > slowMs;
 	if (open) {
 		const last = recent.slice(0, QUICK_AFTER);
 		const first = last.at(-1);
-		if (first && last.length === QUICK_AFTER && last.every((c) => c.ok && c.ms < slowMs)) {
+		if (first && last.length === QUICK_AFTER && last.every((c) => c.ok && !slow(c))) {
 			return { to: "quick", at: first.at };
 		}
 		return undefined;
 	}
 	const last = recent.slice(0, SLOW_AFTER);
 	const first = last.at(-1);
-	if (first && last.length === SLOW_AFTER && last.every((c) => c.ok && c.ms >= slowMs)) {
+	if (first && last.length === SLOW_AFTER && last.every((c) => c.ok && slow(c))) {
 		return { to: "slow", at: first.at };
 	}
 	return undefined;

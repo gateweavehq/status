@@ -3,7 +3,18 @@
 Notable changes to Gateweave Status, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-24
+
+### Upgrading from 0.1.0
+
+- **Bun replaces pnpm**, at 1.5.0, next to Node.js 24: `bun install --frozen-lockfile`, then
+  `bun run deploy` (or `bun run deploy:cloud`). A copy that deploys with `pnpm run deploy` has to
+  switch; `pnpm-lock.yaml` is gone. Wrangler and the type check still run on Node.
+- **Two D1 migrations**, `0006_error_watch_bucket` and `0007_error_alert_delivery`, for the error
+  watch. `bun run deploy` applies them before the new Worker goes live, as before. Error alerts that
+  were already unsent stay unsent; only new findings are queued.
+- **No new required setting or secret.** Traces are on only in `env.cloud`; the template leaves
+  them off.
 
 ### Added
 
@@ -22,9 +33,8 @@ Notable changes to Gateweave Status, newest first. The format follows
 - **The page and `/api/status` are cached for a minute** and written again after each run of the
   checks, so traffic during an incident reads D1 far less. Manual entries show at once. When D1
   fails, a snapshot up to five minutes old is served.
-- **Bun replaces pnpm**, at 1.5.0: `bun install`, then `bun run deploy` or `bun run deploy:cloud`.
-  Wrangler and the type check still run on Node 24. A new dependency version is taken only once it
-  is 14 days old.
+- **Dependencies:** Bun resolves a new version only once it is 14 days old (`bunfig.toml`); a
+  frozen install takes `bun.lock` as it is.
 - **The error watch's alert names the kind of failure**: the connection dropped, the Worker ran out
   of subrequests, or the read timed out. An analytics answer that can't be read is told apart from
   an API that can't be reached.
@@ -44,6 +54,11 @@ Notable changes to Gateweave Status, newest first. The format follows
 - With more than one service down or slow, the headline reads as an English list: "Track and Mail
   are down" (#50).
 - The "Slow" label and an open maintenance window's name are readable on the light page (#49).
+- The `ws` advisory chain in the development tools is patched.
+
+### Gateweave Cloud
+
+- status.gateweave.com also checks Docs and PulseGate (#57).
 
 ## [0.1.0] - 2026-11-28
 

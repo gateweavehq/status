@@ -1,0 +1,35 @@
+{
+	"$schema": "./node_modules/oxfmt/configuration_schema.json",
+	"useTabs": true,
+	"tabWidth": 2,
+	"printWidth": 100,
+	"singleQuote": false,
+	"quoteProps": "as-needed",
+	"trailingComma": "all",
+	"semi": true,
+	"arrowParens": "always",
+	"bracketSpacing": true,
+	"sortImports": {
+		"newlinesBetween": false
+	},
+	"ignorePatterns": [
+		"bun.lock",
+		"**/worker-configuration.d.ts",
+		"**/migrations/meta",
+		"**/test/fixtures",
+		"**/*.md",
+		"**/*.yml",
+		"**/*.yaml",
+		"**/*.toml",
+		"**/*.sql"
+	],
+	"sortPackageJson": false,
+	"overrides": [
+		{
+			"files": ["**/*.json", "**/*.jsonc"],
+			"options": {
+				"trailingComma": "none"
+			}
+		}
+	]
+}

@@ -45,7 +45,7 @@ environment.
 
 5. Open your page. The first check runs within a minute.
 
-`bun run verify` runs the repository's checks (Biome, the type check and the tests) before a deploy.
+`bun run verify` runs the repository's checks (Oxlint, Oxfmt, the type check and the tests) before a deploy.
 
 ## Settings
 

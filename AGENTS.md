@@ -41,7 +41,8 @@ the shared standalone test list, and how to review dependency changes.
   failures, and keeps its progress on the incident's row (`track_*`), so an incident is filed once.
   The key is never logged or kept.
 - The page loads nothing from elsewhere: no scripts, fonts or images. The CSP says so.
-- TypeScript is strict, with `noUncheckedIndexedAccess`. Biome formats: tabs, 100 columns.
+- TypeScript is strict, with `noUncheckedIndexedAccess`. Oxlint lints and Oxfmt formats: tabs,
+  100 columns.
 - Dependencies are pinned to exact versions.
 - Commits follow Conventional Commits and carry no AI attribution.
 

@@ -15,7 +15,7 @@ bun run verify
   Node on PATH. The deployed Worker runs in workerd.
 - `bun run typecheck` generates the types and runs `tsc` for the application and tests.
   `bun run typecheck:bun` checks the same two projects with `bun check --no-script`.
-  Plain `bun run check` runs Biome.
+  Plain `bun run check` runs Oxlint and Oxfmt.
 - `bun run test:node` and `bun run test` both use Vitest and the Cloudflare plugin. The second
   command runs the local Vitest entry point under Bun. Both use workerd, the D1 migrations
   and the stand-in service. Running plain `bun test` on the Worker tests skips the plugin that

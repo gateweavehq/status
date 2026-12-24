@@ -525,7 +525,9 @@ describe("the error watch", () => {
 		await analytics({});
 		expect((await watch(Q + MINUTE)).ran).toBe(false);
 		expect(await watch(Q)).toEqual({ ran: true, findings: [], alerted: [] });
-		const last = await (await control(`/__last?url=${encodeURIComponent(GRAPHQL)}`)).json<{
+		const last = await (
+			await control(`/__last?url=${encodeURIComponent(GRAPHQL)}`)
+		).json<{
 			authorization: string;
 			body: { query: string; variables: Record<string, unknown> };
 		}>();
@@ -1598,7 +1600,9 @@ describe("the page", () => {
 		await clearStatusCache("status.test", now);
 		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
 		try {
-			const data = await (await page("/api/status")).json<{
+			const data = await (
+				await page("/api/status")
+			).json<{
 				incidentTotal: number;
 				incidents: { service: string; startedAt: number; endedAt: number | null }[];
 			}>();
@@ -1628,7 +1632,9 @@ describe("the page", () => {
 		await clearStatusCache("status.test", now);
 		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
 		try {
-			const data = await (await page("/api/status")).json<{
+			const data = await (
+				await page("/api/status")
+			).json<{
 				incidentTotal: number;
 				incidents: unknown[];
 			}>();
@@ -1653,7 +1659,9 @@ describe("the page", () => {
 		await clearStatusCache("status.test", now);
 		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
 		try {
-			const data = await (await page("/api/status")).json<{
+			const data = await (
+				await page("/api/status")
+			).json<{
 				incidentTotal: number;
 				incidents: unknown[];
 			}>();

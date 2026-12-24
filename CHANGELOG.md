@@ -7,6 +7,10 @@ Notable changes to Gateweave Status, newest first. The format follows
 
 ### Added
 
+- **Traces on Gateweave's own page.** `env.cloud` keeps a trace of one request or run in 20 in
+  Cloudflare, with query strings removed. The template leaves traces off. docs/self-hosting.md,
+  "Traces", says what a trace holds and how to turn traces off. A test checks that no D1 statement
+  writes a value into its text, which traces keep.
 - **Pause automatic refresh.** A visitor can pause the page's reload every minute.
 - **A Permissions-Policy header** on the page denies camera, microphone, geolocation, payment and
   usb, which it never uses, so a script that got in cannot ask for them (#55).

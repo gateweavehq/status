@@ -3,6 +3,44 @@
 Notable changes to Gateweave Status, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Pause automatic refresh.** A visitor can pause the page's reload every minute.
+- **A Permissions-Policy header** on the page denies camera, microphone, geolocation, payment and
+  usb, which it never uses, so a script that got in cannot ask for them (#55).
+
+### Changed
+
+- **The page shows up to 20 incidents**, for configured services, from the last 30 days or still
+  open, and says when more qualify. `/api/status` adds `incidentTotal`, the number before that cap.
+- **The page and `/api/status` are cached for a minute** and written again after each run of the
+  checks, so traffic during an incident reads D1 far less. Manual entries show at once. When D1
+  fails, a snapshot up to five minutes old is served.
+- **Bun replaces pnpm**, at 1.5.0: `bun install`, then `bun run deploy` or `bun run deploy:cloud`.
+  Wrangler and the type check still run on Node 24. A new dependency version is taken only once it
+  is 14 days old.
+- **The error watch's alert names the kind of failure**: the connection dropped, the Worker ran out
+  of subrequests, or the read timed out. An analytics answer that can't be read is told apart from
+  an API that can't be reached.
+
+### Fixed
+
+- A check of exactly 3 seconds no longer counts as slow: slow means more than 3 seconds, as the
+  page, the README and the alerts say (#47).
+- With `SERVICES` set wrong, `/` and `/api/status` answer a plain-text 500 and log why, instead of
+  Cloudflare's exception page or the old page with a 200 for up to five minutes (#46).
+- The error watch tries a dropped, failed or throttled analytics read twice more within its run
+  before it alerts; a 429 waits a second first (#38, #39). A wrong token or a bad query still
+  alerts at once.
+- The error watch counts analytics rows that arrive late only once, counts only visitors' HTTP
+  responses, keeps a service's complete results when a read reaches its row limit, and queues
+  each alert before sending it, so a send that fails is tried again and never twice.
+- With more than one service down or slow, the headline reads as an English list: "Track and Mail
+  are down" (#50).
+- The "Slow" label and an open maintenance window's name are readable on the light page (#49).
+
 ## [0.1.0] - 2026-11-28
 
 The first public release.
@@ -16,10 +54,10 @@ The first public release.
 
 - **A named environment for Gateweave Cloud.** `wrangler.jsonc` keeps the self-hoster's template at
   the top level and Gateweave Cloud's own deployment as the environment `cloud`
-  (`pnpm run deploy:cloud`). No account or zone id is in the file: the account is
+  (`bun run deploy:cloud`). No account or zone id is in the file: the account is
   `CLOUDFLARE_ACCOUNT_ID`, and the error watch may take its `account` and `zone` from the secrets
   `ERROR_WATCH_ACCOUNT` and `ERROR_WATCH_ZONE`.
-  `pnpm run deploy:cloud` first runs a preflight that refuses to deploy unless the Worker has
+  `bun run deploy:cloud` first runs a preflight that refuses to deploy unless the Worker has
   both secrets (it reads the secrets' names only). Without them, an `ERROR_WATCH` that names no
   ids makes every scheduled run fail, every minute; checks and alerts still run.
 

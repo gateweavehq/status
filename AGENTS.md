@@ -46,6 +46,10 @@ enough); nothing leaves the machine. Query them with SQL at
 - **Nothing a service answers is kept or shown** beyond its status and timing. Errors describe the
   answer ("Answered 503, not 200."), never its body.
 - **Migrations are append-only.** Never edit one that was merged.
+- **A D1 statement's text holds no value.** Production traces keep it (`db.query.text`), so values
+  are bound (`?1`) and a statement interpolates only the code's fixed fragments
+  (`test/sql-text.test.ts`). Traces are on only in `env.cloud`; docs/self-hosting.md, "Traces",
+  says what they hold and how to turn them off.
 - **An alert goes once.** Mark it in D1 when it has gone; one that couldn't go is retried, for
   three days.
 - **Filing in Track never holds an alert back.** It runs after the alerts, catches its own

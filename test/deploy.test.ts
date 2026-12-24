@@ -29,7 +29,19 @@ describe("wrangler.jsonc env.cloud", () => {
 	const config = jsonc(wranglerText) as {
 		name: string;
 		routes: { pattern: string }[];
-		env: { cloud: { name: string; routes: { pattern: string }[]; vars: Record<string, unknown> } };
+		observability: { enabled: boolean; traces?: { enabled: boolean } };
+		env: {
+			cloud: {
+				name: string;
+				routes: { pattern: string }[];
+				vars: Record<string, unknown>;
+				observability: {
+					enabled: boolean;
+					redact_query_string?: boolean;
+					traces?: { enabled?: boolean; head_sampling_rate?: number; destinations?: string[] };
+				};
+			};
+		};
 	};
 	const cloud = config.env.cloud;
 
@@ -38,6 +50,20 @@ describe("wrangler.jsonc env.cloud", () => {
 		expect(cloud.name).not.toBe(config.name);
 		expect(cloud.routes[0]?.pattern).toBe("status.gateweave.com");
 		expect(cloud.routes[0]?.pattern).not.toBe(config.routes[0]?.pattern);
+	});
+
+	it("keeps a small share of traces, without query strings, in Cloudflare alone", () => {
+		const { observability } = cloud;
+		expect(observability.enabled).toBe(true);
+		expect(observability.redact_query_string).toBe(true);
+		expect(observability.traces?.enabled).toBe(true);
+		const rate = observability.traces?.head_sampling_rate ?? 1;
+		expect(rate).toBeGreaterThan(0);
+		expect(rate).toBeLessThanOrEqual(0.05);
+		// Exporting traces sends them to another company: not from this file.
+		expect(observability.traces?.destinations ?? []).toEqual([]);
+		// The template a self-hoster deploys leaves traces off.
+		expect(config.observability.traces?.enabled ?? false).toBe(false);
 	});
 
 	it("has services the Worker accepts", () => {

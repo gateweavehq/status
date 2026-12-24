@@ -149,6 +149,43 @@ Set `TRACK_URL`, `TRACK_WORKSPACE`, `TRACK_TEAM` and the secret `TRACK_KEY` and 
 filed as an issue, with one comment when it ends. Without all four, nothing is filed. The README
 describes how.
 
+## Traces
+
+Cloudflare can keep a trace of a request or a scheduled run: how long each D1 statement, check and
+email took, as spans beside the logs. The template leaves traces off. Gateweave's own page
+(`env.cloud`) keeps them for one request or run in 20:
+
+```jsonc
+"observability": {
+	"enabled": true,
+	"redact_query_string": true,
+	"traces": { "enabled": true, "head_sampling_rate": 0.05 }
+}
+```
+
+What a trace holds, from
+[Cloudflare's list of spans and attributes](https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/):
+
+- **D1 statements:** each statement's text (`db.query.text`), rows read and written, and timing.
+  Every statement here binds its values (`?1`, `?2` …) and builds its text only from the code's own
+  words, so the text holds no service's answer, address or incident. `test/sql-text.test.ts` fails
+  if a statement interpolates anything else.
+- **Checks and other fetches:** the URL fetched, its method, status and timing. These are the
+  services' configured addresses, Track's and Cloudflare's API. Headers such as the Track key and
+  the analytics token are not recorded, and no body is.
+- **Requests to the page:** the path, with the query string removed (`redact_query_string`), and
+  what Cloudflare records of the visitor: country and city, network (ASN) and user agent. No route
+  takes a secret in its path; `/api/manual` reads its token from the `Authorization` header.
+
+Traces stay in your Cloudflare account and count towards Workers Observability's allowance, shared
+with logs ([pricing](https://developers.cloudflare.com/observability/pricing/)). Nothing is exported
+to another service unless you add a destination in the dashboard.
+
+**To turn traces off**, set `"traces": { "enabled": false }` (or remove `traces`) in the
+environment you deploy, and deploy again (`bun run deploy:cloud` for Gateweave's page). Logs stay
+on. Traces already kept expire with Workers Observability's retention. To keep a different share,
+change `head_sampling_rate` (from 0 to 1).
+
 ## Keeping a copy up to date
 
 The checks send the user agent `StatusMonitor/1`, with ` (+PAGE_URL)` when `PAGE_URL` is set (older
@@ -171,8 +208,8 @@ name, description, address and home link. Wrangler does inherit some settings, a
 two of them on purpose: its `name` (`gateweave-status`, the live Worker's; without it the name
 becomes `status-cloud`, a second Worker) and its `routes` (the Custom Domain
 `status.gateweave.com`; without it the template's `status.example.com` is inherited). It also
-states the cron trigger, `workers_dev` and `observability`, which would be inherited with the same
-values. A database's id names a resource and grants nothing. The file
+states the cron trigger and `workers_dev`, which would be inherited with the same values, and
+`observability`, which differs: Gateweave's page also keeps traces (see "Traces"). A database's id names a resource and grants nothing. The file
 names no Cloudflare account and no zone: the account is `CLOUDFLARE_ACCOUNT_ID` in the environment,
 and Cloudflare finds the zone from the Custom Domain. The error watch's account and zone ids are
 the secrets `ERROR_WATCH_ACCOUNT` and `ERROR_WATCH_ZONE`.

@@ -88,7 +88,15 @@
 			"name": "gateweave-status",
 			"workers_dev": false,
 			"routes": [{ "pattern": "status.gateweave.com", "custom_domain": true }],
-			"observability": { "enabled": true },
+			// Traces for one request or run in 20, kept by Cloudflare beside the logs and sent nowhere
+			// else. D1 spans carry each statement's text, which holds only placeholders (a test checks
+			// it). To turn them off, set "traces": { "enabled": false } and deploy; see
+			// docs/self-hosting.md, "Traces".
+			"observability": {
+				"enabled": true,
+				"redact_query_string": true,
+				"traces": { "enabled": true, "head_sampling_rate": 0.05 }
+			},
 			"triggers": { "crons": ["* * * * *"] },
 			"d1_databases": [
 				{

@@ -148,6 +148,21 @@
 						"url": "https://growth.gateweave.com/health",
 						"contains": "\"ok\":true"
 					},
+					// Docs and PulseGate are static sites with no health route: their home pages, which need
+					// no sign-in, and text only the real page has. Neither has a Track team, so their
+					// incidents go to TRACK_TEAM, as the website's do.
+					{
+						"id": "docs",
+						"name": "Docs",
+						"url": "https://docs.gateweave.com/",
+						"contains": "Gateweave Docs"
+					},
+					{
+						"id": "pulse",
+						"name": "PulseGate",
+						"url": "https://pulse.gateweave.com/",
+						"contains": "PulseGate"
+					},
 					{
 						"id": "track-demo",
 						"name": "Track demo",

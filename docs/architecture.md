@@ -10,7 +10,7 @@ The Cron Trigger in `wrangler.jsonc` runs every minute (`* * * * *`). The schedu
 does not stop checks, or the other way around.
 
 `SERVICES` in `wrangler.jsonc` lists the services in the order the page shows them. Gateweave
-Cloud's, in `env.cloud`, are Website, ID, Track, Agents, Guard, Mail, Growth and Track demo. Each entry has an HTTPS URL and may name an expected status, text that
+Cloud's, in `env.cloud`, are Website, ID, Track, Agents, Guard, Mail, Growth, Docs, PulseGate and Track demo. Each entry has an HTTPS URL and may name an expected status, text that
 must occur in its answer, and a Track team. `src/config.ts` checks the entries before use.
 
 `src/check.ts` fetches each URL with a 10-second limit. It expects 200 unless the service says

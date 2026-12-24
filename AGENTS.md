@@ -30,6 +30,17 @@ Use Node.js 24 (see `.node-version`) and Bun 1.5.0. Run `bun install --frozen-lo
 Worker tests in Vitest. The [runtime guide](docs/bun.md) explains the two test runs,
 the shared standalone test list, and how to review dependency changes.
 
+## Reading a local run's traces
+
+`wrangler dev` records every request as a trace by itself (the locked Wrangler 4.171.0 is new
+enough); nothing leaves the machine. Query them with SQL at
+`POST /cdn-cgi/explorer/api/local/observability/query`, body `{"sql": "…"}`, against two tables:
+`logs` (one row per request, its URL in `message`) and `spans` (`name`, `duration_ms`, `outcome`,
+`error`), joined on `trace_id`. A slow request:
+`SELECT l.message, s.name, s.duration_ms FROM spans s JOIN logs l ON l.trace_id = s.trace_id ORDER BY s.duration_ms DESC LIMIT 10`
+— D1 work shows as `d1_batch` spans, cache operations as `cache_match`/`cache_put`. A failed one:
+`SELECT * FROM spans WHERE outcome != 'ok' OR error IS NOT NULL`.
+
 ## Rules
 
 - **Nothing a service answers is kept or shown** beyond its status and timing. Errors describe the

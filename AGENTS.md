@@ -25,7 +25,7 @@ Gateweave Status checks Gateweave Cloud's services every minute and serves
 
 ## Commands
 
-Use Node.js 24 (see `.node-version`) and Bun 1.5.0. Run `bun install --frozen-lockfile`,
+Use Node.js 26 (see `.node-version`) and Bun 1.5.0. Run `bun install --frozen-lockfile`,
 `bun run audit:dependencies` and `bun run verify` in order. Keep Wrangler on Node and
 Worker tests in Vitest. The [runtime guide](docs/bun.md) explains the two test runs,
 the shared standalone test list, and how to review dependency changes.

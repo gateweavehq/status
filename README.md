@@ -68,7 +68,7 @@ both that the page is down and that the checks behind it stopped.
 
 ## Running it
 
-Requirements: Node.js 24 and Bun 1.5.0.
+Requirements: Node.js 26 and Bun 1.5.0.
 
 | Command                         | Purpose                                                           |
 | ------------------------------- | ----------------------------------------------------------------- |

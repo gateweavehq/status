@@ -1,3 +1,3 @@
 [install]
-# Wait 14 days before resolving a new release. Frozen installs use bun.lock.
-minimumReleaseAge = 1209600
+# Wait 3 days before resolving a new release. Frozen installs use bun.lock.
+minimumReleaseAge = 259200

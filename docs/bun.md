@@ -26,7 +26,7 @@ bun run verify
 
 ## Changing dependencies
 
-Pin direct versions. Keep the 14-day release age in `bunfig.toml` and the install-script
+Pin direct versions. Keep the 3-day release age in `bunfig.toml` and the install-script
 allowlist in `package.json`. Bun applies the age filter when resolving new versions.
 A frozen install can reuse younger entries that already exist in the lock. Review newly
 locked versions and document any approved exception on the pull request.

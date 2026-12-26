@@ -18,7 +18,7 @@ updates:
       interval: weekly
     # Match bunfig.toml before asking Bun to resolve a version update.
     cooldown:
-      default-days: 14
+      default-days: 3
     commit-message:
       prefix: chore
       include: scope

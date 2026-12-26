@@ -5,7 +5,7 @@ project rules.
 
 ## Setup
 
-Use Node.js 24 and Bun 1.5.0. The README describes the configuration in `wrangler.jsonc`.
+Use Node.js 26 and Bun 1.5.0. The README describes the configuration in `wrangler.jsonc`.
 
 ```sh
 bun install --frozen-lockfile

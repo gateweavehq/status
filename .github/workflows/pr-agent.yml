@@ -1,0 +1,87 @@
+name: PR-Agent trial
+# A two-week trial of PR-Agent's review comments on this repository. Its comments are suggestions
+# from a model: they are not a review, this is not a required check, and it can merge nothing.
+#
+# - The model is a Workers AI model on our own allowance (vars.PR_AGENT_MODEL, "cloudflare/@cf/…"),
+#   with no other model to fall back to. Until that variable and the two secrets are set, every run
+#   stops at once with a notice.
+# - At most vars.PR_AGENT_DAILY_RUNS runs a day (10 when unset). A run past it says so and does not
+#   call the model.
+# - Pull requests from forks and from bots never start it, so a fork never sees the key.
+# - The image is PR-Agent 0.51.0 pinned by digest (tag 0.51.0-github_action, pushed 30 Nov 2026,
+#   built from qodo-ai/pr-agent e34269a5faca6de7c5ef29b0a8eee417ee3019d0). Pinning the action's
+#   commit alone would not do: its Dockerfile starts from a rolling tag.
+# - Each comment carries the model, tokens, time and number of calls of its run, and asks for a 👍
+#   or 👎, so comments made, accepted, rejected and ignored, the time to answer and the cost can be
+#   read from the pull request itself.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  pr-agent:
+    name: PR-Agent (trial)
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check the trial's settings and today's runs
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL: ${{ vars.PR_AGENT_MODEL }}
+          DAILY_RUNS: ${{ vars.PR_AGENT_DAILY_RUNS || '10' }}
+          HAS_TOKEN: ${{ secrets.PR_AGENT_CF_AI_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CF_ACCOUNT_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MODEL" ] || [ "$HAS_TOKEN" != "true" ] || [ "$HAS_ACCOUNT" != "true" ]; then
+            echo "::notice title=PR-Agent trial off::vars.PR_AGENT_MODEL, secrets.PR_AGENT_CF_AI_TOKEN and secrets.CF_ACCOUNT_ID are not all set."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$MODEL" in
+            cloudflare/@cf/*) ;;
+            *) echo "::error title=Not a Workers AI model::The trial runs only on a Workers AI model (cloudflare/@cf/…), not $MODEL."; exit 1 ;;
+          esac
+          today="$(date -u +%Y-%m-%d)"
+          ran="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-agent.yml/runs?created=>=${today}&per_page=100" \
+            --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID} and .conclusion != \"skipped\")] | length")"
+          if [ "$ran" -ge "$DAILY_RUNS" ]; then
+            echo "::warning title=PR-Agent daily ceiling::${ran} runs today, the ceiling is ${DAILY_RUNS}. This pull request gets no PR-Agent comment."
+            echo "Daily ceiling reached: ${ran} of ${DAILY_RUNS} runs on ${today}. The model was not called." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+      - name: PR-Agent
+        if: steps.gate.outputs.run == 'true'
+        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_KEY: ${{ secrets.PR_AGENT_CF_AI_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          config.model: ${{ vars.PR_AGENT_MODEL }}
+          config.fallback_models: '["${{ vars.PR_AGENT_MODEL }}"]'
+          config.custom_model_max_tokens: ${{ vars.PR_AGENT_MAX_TOKENS || '32768' }}
+          config.output_run_details: "true"
+          config.output_run_cost: "true"
+          config.custom_comment_footer: "Trial of an automated reviewer, not a review. Please react 👍 if this comment helped and 👎 if it did not."
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "false"
+          github_action_config.auto_improve: "false"
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review"]'

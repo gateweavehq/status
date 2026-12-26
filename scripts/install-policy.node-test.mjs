@@ -55,15 +55,15 @@ function install(cwd, registry, args = []) {
 	});
 }
 
-test("fresh resolutions accept a mature version and reject one younger than 14 days", async () => {
+test("fresh resolutions accept a mature version and reject one younger than 3 days", async () => {
 	const name = "status-age-fixture";
 	const server = createServer((request, response) => {
 		if (request.url !== `/${name}`) return response.writeHead(404).end();
 		const versions = {};
 		const time = {};
 		for (const [version, days] of [
-			["1.0.0", 15],
-			["1.0.1", 13],
+			["1.0.0", 4],
+			["1.0.1", 2],
 		]) {
 			versions[version] = {
 				name,
@@ -88,7 +88,7 @@ test("fresh resolutions accept a mature version and reject one younger than 14 d
 				if (version === "1.0.0") await result;
 				else
 					await assert.rejects(result, (error) =>
-						error.stderr.includes("minimum-release-age: 1209600"),
+						error.stderr.includes("minimum-release-age: 259200"),
 					);
 			} finally {
 				await rm(dir, { recursive: true, force: true });

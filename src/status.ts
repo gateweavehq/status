@@ -106,8 +106,13 @@ export async function statusData(
 	const viewOf = (service: Service): ServiceStatus => {
 		const state = stateOf.get(service.id);
 		const slowSince = openSlow.get(service.id);
-		const manualSince = openManual.get(service.id);
 		const stale = !state || now - state.checked_at > STALE_MS;
+		const manualSince = openManual.get(service.id);
+		// Posting an update must not restart the clock on an outage still seen by checks.
+		const downSince =
+			manualSince !== undefined && !stale && state.status === "down"
+				? Math.min(manualSince, state.since)
+				: manualSince;
 		const days = Array.from({ length: DAYS }, (_, i) => {
 			const day = dayOf(now - (DAYS - 1 - i) * DAY);
 			return countsOf.get(service.id)?.get(day) ?? null;
@@ -130,12 +135,7 @@ export async function statusData(
 			id: service.id,
 			name: service.name,
 			status,
-			since:
-				status === "slow"
-					? (slowSince ?? null)
-					: manualSince !== undefined
-						? manualSince
-						: (state?.since ?? null),
+			since: status === "slow" ? (slowSince ?? null) : (downSince ?? state?.since ?? null),
 			checkedAt: state?.checked_at ?? null,
 			ms: state?.last_ms ?? null,
 			uptime: checks === 0 ? null : (checks - failures) / checks,

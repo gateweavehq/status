@@ -17,7 +17,7 @@ import { type MonitorEnv, nextSlowness, QUICK_AFTER, SLOW_AFTER, tick } from "..
 import { percent, renderPage } from "../src/page";
 import { type Health, statusData } from "../src/status";
 import { clearStatusCache } from "../src/status-cache";
-import { duration } from "../src/time";
+import { clock, duration } from "../src/time";
 
 const SITE = "https://site.test/";
 const TRACK = "https://track.test/api/auth/ok";
@@ -1891,6 +1891,43 @@ describe("manual entries", () => {
 		data = await statusData(env, now + MINUTE);
 		expect(data.status).toBe("up");
 	});
+
+	it.each([
+		{ first: "checks", offset: 2 },
+		{ first: "manual incident", offset: -2 },
+	])(
+		"keeps the earlier outage time on the card and API when $first came first",
+		async ({ offset }) => {
+			const now = Date.now();
+			const outage = now - (now % MINUTE) - 3 * MINUTE;
+			const manual = outage + offset * MINUTE;
+			await answer(TRACK, { status: 503 });
+			await runs(outage, 2);
+			const post = await signed({
+				kind: "incident",
+				service: "track",
+				text: "Investigating.",
+				startedAt: manual,
+			});
+			expect(post.status).toBe(201);
+
+			const response = await worker.fetch(new Request("https://status.test/api/status"), env);
+			const data = await response.json<Awaited<ReturnType<typeof statusData>>>();
+			const since = Math.min(outage, manual);
+			expect(data.services.find((s) => s.id === "track")).toMatchObject({ status: "down", since });
+			expect(data.incidents).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ service: "track", kind: "down", startedAt: outage }),
+					expect.objectContaining({ service: "track", kind: "manual", startedAt: manual }),
+				]),
+			);
+			const html = await (await worker.fetch(new Request("https://status.test/"), env)).text();
+			expect(html).toContain(`Down since ${clock(since)} UTC`);
+
+			const stale = await statusData(env, now + 10 * MINUTE);
+			expect(stale.services.find((s) => s.id === "track")?.since).toBe(manual);
+		},
+	);
 
 	it("shows an open manual incident when checks are missing or stale", async () => {
 		const now = Date.now();

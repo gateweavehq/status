@@ -14,7 +14,7 @@
 		"test": "bun ./node_modules/vitest/vitest.mjs run && node scripts/run-standalone.mjs bun",
 		"test:node": "vitest run && node scripts/run-standalone.mjs node",
 		"typecheck:bun": "bun check --no-script -p tsconfig.json && bun check --no-script -p test/tsconfig.json",
-		"check": "biome check",
+		"check": "biome check && bun run lint",
 		"format": "biome check --write",
 		"verify": "bun run check && bun run typecheck && bun run typecheck:bun && bun run test:node && bun run test",
 		"dev": "wrangler dev",
@@ -22,7 +22,8 @@
 		"db:migrate:cloud": "wrangler d1 migrations apply DB --remote --env cloud",
 		"check:cloud-secrets": "node scripts/check-cloud-secrets.mjs",
 		"deploy:cloud": "bun run check:cloud-secrets && bun run db:migrate:cloud && wrangler deploy --env cloud",
-		"audit:dependencies": "node scripts/check-dependency-audit.mjs"
+		"audit:dependencies": "node scripts/check-dependency-audit.mjs",
+		"lint": "wrangler types && oxlint --type-aware --deny-warnings"
 	},
 	"trustedDependencies": [
 		"esbuild",
@@ -38,6 +39,8 @@
 		"@types/node": "26.6.12",
 		"typescript": "7.1.2",
 		"vitest": "5.1.2",
-		"wrangler": "4.177.0"
+		"wrangler": "4.177.0",
+		"oxlint": "1.99.0",
+		"oxlint-tsgolint": "7.1.2000"
 	}
 }

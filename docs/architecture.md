@@ -31,11 +31,15 @@ it. An outage ends a slow incident, and the outage's alert takes over.
 
 `src/manual.ts` is the signed `POST /api/manual` endpoint for entries a person writes: a manual
 incident, open until a second call ends it, or a maintenance window with a start and an end. A manual
-incident makes its service down on the page however the checks answer; maintenance never does.
+incident makes its service down on the page however the checks answer; maintenance never does. A post
+with a `requestId` is kept once: a unique index holds the id, and a repeat answers with the first
+entry.
 
 `src/alerts.ts` emails the start and recovery through the `EMAIL` binding when `ALERT_TO` is set.
-It records when each email went so one is sent once. Failed sends are retried on later minutes for
-up to three days. The page still shows incidents without email settings.
+A run claims an alert with a conditional update before sending it, and records when it went, so one
+is sent once. A refused send frees the claim and is retried on later minutes for up to three days.
+A claim left by a lost answer or a cut-off run is taken over once after ten minutes; then it is
+logged as unconfirmed. The page still shows incidents without email settings.
 
 With Track settings, `src/track.ts` files an outage at once and a slow incident after 15 minutes.
 Gateweave Cloud's configuration (`env.cloud`) files into the `gateweave` workspace. A service's

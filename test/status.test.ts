@@ -1,7 +1,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src";
-import { ALERT_RETRY_MS, messageFor } from "../src/alerts";
+import { ALERT_CLAIM_MS, ALERT_RETRY_MS, messageFor, sendAlerts } from "../src/alerts";
 import { brandOf, userAgentOf } from "../src/brand";
 import { checkOnce, check as checkService, SLOW_MS } from "../src/check";
 import { ConfigError, type Service, servicesOf } from "../src/config";
@@ -2164,5 +2164,133 @@ describe("branding", () => {
 		expect(html).toContain('content="Is Acme up?"');
 		expect(html).toContain('href="https://acme.test/"');
 		expect(html).not.toContain("Gateweave");
+	});
+});
+
+describe("one manual entry for one requestId", () => {
+	const KEY = "test-manual-key-with-at-least-32-chars";
+	const signed = (body: unknown) =>
+		worker.fetch(
+			new Request("https://status.test/api/manual", {
+				method: "POST",
+				headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+				body: JSON.stringify(body),
+			}),
+			{ ...env, MANUAL_KEY: KEY } as Env,
+		);
+	const entry = { kind: "incident", service: "track", text: "Sign-in is failing." };
+
+	it("answers a repeat with the first entry, also two at once, and after it has ended", async () => {
+		const both = await Promise.all([
+			signed({ ...entry, requestId: "outage-1" }),
+			signed({ ...entry, requestId: "outage-1" }),
+		]);
+		expect(both.map((r) => r.status)).toEqual([201, 201]);
+		const [first, second] = await Promise.all(both.map((r) => r.json<{ id: number }>()));
+		expect(second).toEqual(first);
+		expect((await signed({ action: "end", id: first?.id })).status).toBeLessThan(300);
+		const again = await signed({ ...entry, requestId: "outage-1" });
+		expect(again.status).toBe(201);
+		expect(await again.json()).toMatchObject({ id: first?.id, endedAt: expect.any(Number) });
+		expect(await rows("SELECT id FROM incident")).toHaveLength(1);
+		// Without an id nothing changes: the same words are another entry.
+		await signed(entry);
+		await signed(entry);
+		expect(await rows("SELECT id FROM incident")).toHaveLength(3);
+	});
+
+	it("refuses the same requestId with other content", async () => {
+		expect((await signed({ ...entry, requestId: "outage-2" })).status).toBe(201);
+		for (const other of [
+			{ text: "Something else." },
+			{ service: "site" },
+			{ startedAt: 1_780_000_000_000 },
+		]) {
+			const refused = await signed({ ...entry, ...other, requestId: "outage-2" });
+			expect(refused.status).toBe(409);
+		}
+		expect(await rows("SELECT error FROM incident")).toEqual([{ error: entry.text }]);
+	});
+
+	it("refuses a requestId it can't keep", async () => {
+		for (const requestId of ["", "a b", "x".repeat(101), 7]) {
+			expect((await signed({ ...entry, requestId })).status).toBe(400);
+		}
+		expect(await rows("SELECT id FROM incident")).toEqual([]);
+	});
+});
+
+describe("an alert is claimed before it is sent", () => {
+	/** A mail service that takes each message, and whose answer can be lost or be its own fault. */
+	function lossy(code?: string) {
+		const box = mailbox();
+		const state = { lost: true };
+		const send = box.binding.send.bind(box.binding) as (m: unknown) => Promise<unknown>;
+		box.binding.send = (async (message: unknown) => {
+			const result = await send(message);
+			if (state.lost) throw Object.assign(new Error("no answer"), code ? { code } : {});
+			return result;
+		}) as SendEmail["send"];
+		return { box, state };
+	}
+
+	async function open(startedAt: number) {
+		await env.DB.prepare("INSERT INTO incident (service, started_at, error) VALUES (?1, ?2, ?3)")
+			.bind("track", startedAt, "Answered 503, not 200.")
+			.run();
+	}
+
+	const at = (minutes: number) => T0 + minutes * MINUTE;
+	const takeover = ALERT_CLAIM_MS / MINUTE;
+	const send = (box: ReturnType<typeof mailbox>, minute: number) =>
+		sendAlerts(monitorEnv(box), [], at(minute));
+
+	it("sends once when two runs look at the same time", async () => {
+		const box = mailbox();
+		await open(T0);
+		await Promise.all([send(box, 1), send(box, 1)]);
+		expect(box.sent).toHaveLength(1);
+	});
+
+	for (const code of [undefined, "E_INTERNAL_SERVER_ERROR"]) {
+		it(`tries once more after an unclear answer (${code ?? "none"}), then says so`, async () => {
+			const { box } = lossy(code);
+			await open(T0);
+			expect(await send(box, 1)).toEqual({ sent: 0, failed: 1 });
+			for (let minute = 2; minute <= takeover; minute++) await send(box, minute);
+			expect(box.sent).toHaveLength(1);
+			expect(await send(box, 1 + takeover)).toEqual({ sent: 0, failed: 1 });
+			expect(box.sent).toHaveLength(2);
+			expect(await send(box, 1 + 2 * takeover)).toEqual({ sent: 0, failed: 0, unconfirmed: 1 });
+			expect(await send(box, 2 + 2 * takeover)).toEqual({ sent: 0, failed: 0 });
+			expect(box.sent).toHaveLength(2);
+		});
+	}
+
+	it("takes over a claim that was cut off, after a short time", async () => {
+		const box = mailbox();
+		await open(T0);
+		await env.DB.prepare("UPDATE incident SET alert_claim_at = ?1, alert_claim_for = 0")
+			.bind(at(1))
+			.run();
+		await send(box, takeover);
+		expect(box.sent).toHaveLength(0);
+		expect(await send(box, 1 + takeover)).toEqual({ sent: 1, failed: 0 });
+		await send(box, 2 + 2 * takeover);
+		expect(box.sent).toHaveLength(1);
+	});
+
+	it("still says an incident ended when the answer about its start was lost", async () => {
+		const { box, state } = lossy();
+		await open(T0);
+		await send(box, 1);
+		state.lost = false;
+		await send(box, 2);
+		expect(box.sent).toHaveLength(1);
+		await env.DB.prepare("UPDATE incident SET ended_at = ?1").bind(at(3)).run();
+		expect(await send(box, 3)).toEqual({ sent: 1, failed: 0 });
+		expect(box.sent.map((m) => m.subject)).toEqual(["track is down", "track was down for 3 min"]);
+		await send(box, 3 + takeover);
+		expect(box.sent).toHaveLength(2);
 	});
 });

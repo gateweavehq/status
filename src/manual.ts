@@ -8,6 +8,7 @@ export interface ManualEnv {
 }
 
 const TEXT_LIMIT = 500;
+const REQUEST_ID = /^[\w.:-]{1,100}$/;
 const MIN_KEY_LENGTH = 32;
 const MIN_AT = Date.UTC(2000, 0, 1);
 const MAX_AT = Date.UTC(2100, 0, 1);
@@ -127,10 +128,38 @@ export async function postManual(request: Request, env: ManualEnv): Promise<Resp
 	if (kind === "manual" && endedAt !== null && endedAt > now)
 		return json("An incident does not end in the future.", 400);
 	if (kind === "maintenance" && endedAt === null) return json("Maintenance needs endedAt.", 400);
+	const { requestId } = input;
+	if (requestId !== undefined && (typeof requestId !== "string" || !REQUEST_ID.test(requestId))) {
+		return json("requestId is 1 to 100 letters, digits, dots, colons, dashes or underscores.", 400);
+	}
+	// What the caller sent, not what was filled in: a repeat without startedAt comes at another time.
+	const sent =
+		requestId === undefined
+			? null
+			: JSON.stringify([kind, service, text, input.startedAt ?? null, input.endedAt ?? null]);
 	const result = await env.DB.prepare(
-		"INSERT INTO incident (service, started_at, ended_at, error, kind) VALUES (?1, ?2, ?3, ?4, ?5)",
+		`INSERT INTO incident (service, started_at, ended_at, error, kind, request_id, request_sent)
+			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+			ON CONFLICT (request_id) WHERE request_id IS NOT NULL DO NOTHING`,
 	)
-		.bind(service, startedAt, endedAt, text, kind)
+		.bind(service, startedAt, endedAt, text, kind, requestId ?? null, sent)
 		.run();
-	return json("Posted.", 201, { id: result.meta.last_row_id, kind, service, startedAt, endedAt });
+	if (result.meta.changes > 0) {
+		return json("Posted.", 201, { id: result.meta.last_row_id, kind, service, startedAt, endedAt });
+	}
+	const first = await env.DB.prepare(
+		"SELECT id, started_at, ended_at, request_sent FROM incident WHERE request_id = ?1",
+	)
+		.bind(requestId)
+		.first<{ id: number; started_at: number; ended_at: number | null; request_sent: string }>();
+	if (!first || first.request_sent !== sent) {
+		return json("That requestId was used for another entry.", 409);
+	}
+	return json("Posted.", 201, {
+		id: first.id,
+		kind,
+		service,
+		startedAt: first.started_at,
+		endedAt: first.ended_at,
+	});
 }

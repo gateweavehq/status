@@ -136,9 +136,26 @@ curl -X POST https://status.example.com/api/manual \
   --data '{"kind":"maintenance","service":"api","text":"Database upgrade.","startedAt":1780000000000,"endedAt":1780003600000}'
 ```
 
+A post whose answer is lost may still have written its entry. When you, or a script, may send the
+same post again, give it a `requestId` of your own: 1 to 100 letters, digits, `.`, `:`, `-` or `_`,
+new for each event and the same for each try. A repeat with the same content answers with the first
+entry and writes nothing; the same `requestId` with other content is refused with HTTP 409. Without
+a `requestId`, every post is a new entry.
+
+```sh
+curl -X POST https://status.example.com/api/manual \
+  -H "authorization: Bearer $MANUAL_KEY" \
+  -H "content-type: application/json" \
+  --data '{"kind":"incident","service":"api","text":"Customers cannot sign in.","requestId":"signin-2027-01-04"}'
+```
+
 The answer carries the entry's `id`. End an open incident with `{"action":"end","id":123}` and the
 same headers. A manual incident's end time must be at or before the current time. If the incident
 has already ended, the endpoint returns HTTP 409.
+
+An alert mail is claimed before it is sent. One that Email Service refuses is tried again on the next
+check. One whose answer is lost is tried once more after ten minutes; if that says nothing either,
+Workers Logs gets `alertsUnconfirmed`, and you should check the mailbox.
 
 A manual incident makes its service down on the page and sends alert email; a maintenance window
 is only shown for its planned time. Neither is filed in Track.

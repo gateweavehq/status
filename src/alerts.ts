@@ -28,6 +28,8 @@ export interface Incident {
 
 /** Alerts that couldn't go are tried again on later checks for this long. */
 export const ALERT_RETRY_MS = 3 * 24 * 60 * 60 * 1000;
+/** A send not heard of for this long was cut off or lost its answer, and is tried once more. */
+export const ALERT_CLAIM_MS = 10 * 60 * 1000;
 
 const ADDRESS = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
 
@@ -174,28 +176,70 @@ function slowMessage(
 }
 
 /**
- * Sends what is due about recent incidents and notes it, so each goes once. One that can't go is
- * tried again on the next check, for up to three days.
+ * What is owed about an incident: the start (0) while it is open, or the end (1), which covers a
+ * start that was never told.
+ */
+const owed = `((alert_claim_for = 0 AND ended_at IS NULL AND alerted_at IS NULL)
+	OR (alert_claim_for = 1 AND resolved_alerted_at IS NULL))`;
+
+/**
+ * Whether an error of `EMAIL.send` says that nothing went. Email Service names its refusals with an
+ * `E_` code. Its own failure may come after it took the message, and an error without a code, such
+ * as a lost connection, says nothing either way.
+ */
+function refused(error: unknown): boolean {
+	const code = (error as { code?: unknown } | null)?.code;
+	return typeof code === "string" && code.startsWith("E_") && code !== "E_INTERNAL_SERVER_ERROR";
+}
+
+/**
+ * Sends what is due about recent incidents and notes it, so each goes once. A run claims an alert
+ * before it sends it. One that Email Service refuses is free again and tried on the next check, for
+ * up to three days. One whose answer is lost, or whose run was cut off, keeps its claim: it is
+ * taken over once after `ALERT_CLAIM_MS`, and counted as `unconfirmed` if that try says nothing
+ * either.
  */
 export async function sendAlerts(
 	env: AlertEnv,
 	services: Service[],
 	at: number,
-): Promise<{ sent: number; failed: number }> {
+): Promise<{ sent: number; failed: number; unconfirmed?: number }> {
 	const mail = mailOf(env);
 	if (!mail || !env.EMAIL) return { sent: 0, failed: 0 };
+	const stale = at - ALERT_CLAIM_MS;
+	// Both tries of these said nothing: counted once, so that they are not lost without a word.
+	const given = await env.DB.prepare(
+		`UPDATE incident SET alert_takeovers = 2
+			WHERE alert_takeovers = 1 AND alert_claim_at <= ?1 AND ${owed} RETURNING id`,
+	)
+		.bind(stale)
+		.all();
 	const due = await env.DB.prepare(
-		`SELECT * FROM incident
+		`SELECT id, ended_at IS NOT NULL AS phase FROM incident
 			WHERE kind <> 'maintenance' AND COALESCE(ended_at, started_at) >= ?1
 			AND (alerted_at IS NULL OR (ended_at IS NOT NULL AND resolved_alerted_at IS NULL))
 			ORDER BY started_at, id`,
 	)
 		.bind(at - ALERT_RETRY_MS)
-		.all<Incident>();
+		.all<{ id: number; phase: number }>();
 	const brand = brandOf(env);
 	let sent = 0;
 	let failed = 0;
-	for (const incident of due.results) {
+	for (const { id, phase } of due.results) {
+		// A claim on the start does not hold the end back.
+		const incident = await env.DB.prepare(
+			`UPDATE incident SET
+				alert_takeovers = CASE WHEN alert_claim_at IS NOT NULL AND alert_claim_for = ?3 THEN 1 ELSE 0 END,
+				alert_claim_at = ?2, alert_claim_for = ?3
+				WHERE id = ?1 AND (ended_at IS NOT NULL) = ?3
+				AND (alerted_at IS NULL OR (ended_at IS NOT NULL AND resolved_alerted_at IS NULL))
+				AND (alert_claim_at IS NULL OR alert_claim_for <> ?3
+					OR (alert_claim_at <= ?4 AND alert_takeovers = 0))
+				RETURNING *`,
+		)
+			.bind(id, at, phase, stale)
+			.first<Incident>();
+		if (!incident) continue;
 		const service = services.find((s) => s.id === incident.service) ?? {
 			name: incident.service,
 			url: "",
@@ -203,18 +247,29 @@ export async function sendAlerts(
 		const { subject, text } = messageFor(incident, service, brand.pageUrl, brand.name);
 		try {
 			await env.EMAIL.send({ from: mail.from, to: mail.to, subject, text });
-		} catch {
+		} catch (error) {
 			failed++;
+			if (refused(error)) {
+				await env.DB.prepare(
+					`UPDATE incident SET alert_claim_at = NULL
+						WHERE id = ?1 AND alert_claim_at = ?2 AND alert_claim_for = ?3`,
+				)
+					.bind(id, at, phase)
+					.run();
+			}
 			continue;
 		}
 		sent++;
 		// An incident that ended is told once, whether it was told before or not.
-		const ended = incident.ended_at !== null;
 		await env.DB.prepare(
-			"UPDATE incident SET alerted_at = COALESCE(alerted_at, ?2), resolved_alerted_at = ?3 WHERE id = ?1",
+			`UPDATE incident SET alerted_at = COALESCE(alerted_at, ?2),
+				resolved_alerted_at = COALESCE(resolved_alerted_at, ?3),
+				alert_claim_at = CASE WHEN alert_claim_for = ?4 THEN NULL ELSE alert_claim_at END
+				WHERE id = ?1`,
 		)
-			.bind(incident.id, at, ended ? at : null)
+			.bind(id, at, phase ? at : null, phase)
 			.run();
 	}
-	return { sent, failed };
+	const unconfirmed = given.results.length;
+	return { sent, failed, ...(unconfirmed ? { unconfirmed } : {}) };
 }

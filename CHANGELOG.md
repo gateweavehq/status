@@ -3,6 +3,24 @@
 Notable changes to Gateweave Status, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.1] - 2026-12-31
+
+### Fixed
+
+- **A manual incident no longer shortens an outage.** If checks still show a service as down, the
+  service card and `/api/status` keep the earlier start of the outage. The incident keeps its own
+  start in the timeline. (#67)
+
+### Security
+
+- `ws`, which the development tools use, is at 8.23.4 and closes a high advisory. (#68)
+
+### If you run your own
+
+- There is no migration, and no new setting, secret or binding, so you can go back to 0.2.0 without
+  losing anything.
+- Building needs Node.js 22.19 or newer; before, 22.13 was enough. We build and test with Node.js 26.
+
 ## [0.2.0] - 2026-12-24
 
 ### Upgrading from 0.1.0

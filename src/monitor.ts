@@ -127,7 +127,7 @@ export interface TickReport {
 	skipped: boolean;
 	results: CheckResult[];
 	changes: Change[];
-	alerts: { sent: number; failed: number };
+	alerts: { sent: number; failed: number; unconfirmed?: number };
 	track: TrackReport;
 }
 

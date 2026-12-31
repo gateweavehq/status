@@ -115,6 +115,9 @@ export default {
 			if (checks.value.alerts.failed > 0) {
 				console.error(JSON.stringify({ alertsFailed: checks.value.alerts.failed }));
 			}
+			if (checks.value.alerts.unconfirmed) {
+				console.error(JSON.stringify({ alertsUnconfirmed: checks.value.alerts.unconfirmed }));
+			}
 			// Counts only: what Track answered, and the key, are never logged.
 			const { track } = checks.value;
 			if (track.filed > 0 || track.noted > 0 || track.gaveUp > 0) {

@@ -8,6 +8,43 @@ import { lastCheckAt, STALE_MS } from "./status";
 import { cachedStatus, PAGE_HEADERS, statusCacheHost, writeStatusCache } from "./status-cache";
 import { duration, MINUTE } from "./time";
 
+/** The pause lasts until the person resumes; nothing else is kept in it. */
+const PAUSE_COOKIE = "refresh=off";
+const PAUSE_ATTRIBUTES = "Path=/; SameSite=Lax; Secure; HttpOnly";
+
+/**
+ * The page, paused or not. `?refresh=off` or `on` is a press on the link, which the browser is
+ * asked to remember; without one, what it remembers decides.
+ */
+async function statusPage(
+	request: Request,
+	env: Env,
+	url: URL,
+	ctx?: ExecutionContext,
+): Promise<Response> {
+	const asked = url.searchParams.getAll("refresh");
+	const choice = asked.length === 1 && (asked[0] === "off" || asked[0] === "on") ? asked[0] : null;
+	const remembered = (request.headers.get("cookie") ?? "")
+		.split(";")
+		.some((part) => part.trim() === PAUSE_COOKIE);
+	const paused = choice ? choice === "off" : remembered;
+	const answer = await cachedStatus(env, paused ? "paused-page" : "page", url.host, ctx);
+	const page = new Response(answer.body, answer);
+	page.headers.set("vary", "cookie");
+	// An older page given while the database fails keeps its own few seconds and sets nothing.
+	if (choice && !page.headers.has("x-status-snapshot")) {
+		page.headers.set(
+			"set-cookie",
+			choice === "off"
+				? `${PAUSE_COOKIE}; Max-Age=31536000; ${PAUSE_ATTRIBUTES}`
+				: `refresh=; Max-Age=0; ${PAUSE_ATTRIBUTES}`,
+		);
+		// An answer that sets a cookie is for this browser alone.
+		page.headers.set("cache-control", "private, no-cache");
+	}
+	return page;
+}
+
 /**
  * A setting the page can't run with, such as `SERVICES` set wrong, answers a short 500 of its own
  * rather than Cloudflare's exception page. The body stays generic, as the page is public; the log
@@ -52,17 +89,7 @@ export default {
 		}
 		switch (url.pathname) {
 			case "/":
-				return catchConfigError(
-					cachedStatus(
-						env,
-						url.searchParams.getAll("refresh").length === 1 &&
-							url.searchParams.get("refresh") === "off"
-							? "paused-page"
-							: "page",
-						url.host,
-						ctx,
-					),
-				);
+				return catchConfigError(statusPage(request, env, url, ctx));
 			case "/api/status":
 				return catchConfigError(cachedStatus(env, "json", url.host, ctx));
 			// For a monitor outside Cloudflare, which sees only the status code (and on UptimeRobot's free

@@ -33,12 +33,70 @@ const JOB_NAME_LIMIT = 60;
 
 const USER_AGENT = "StatusMonitor/1";
 
+/**
+ * A Worker keeps at most six connections waiting for their answer at once; a seventh request waits
+ * inside the runtime, while its own time limit is already running. So the checks take turns here,
+ * six at a time, and a check's time starts only when its request can leave: a service that hangs
+ * never makes one that answers look slow or down.
+ */
+export const OPEN_REQUESTS = 6;
+
+/** Waits for a free turn and gives back the function that frees it again. */
+export type Turn = () => Promise<() => void>;
+
+/** Turns for `size` requests at once, given in the order they were asked for. */
+export function turns(size: number): Turn {
+	let open = 0;
+	const waiting: (() => void)[] = [];
+	const free = () => {
+		const next = waiting.shift();
+		if (next) next();
+		else open--;
+	};
+	return () =>
+		new Promise((take) => {
+			const give = () => {
+				let freed = false;
+				take(() => {
+					if (freed) return;
+					freed = true;
+					free();
+				});
+			};
+			if (open < size) {
+				open++;
+				give();
+			} else {
+				waiting.push(give);
+			}
+		});
+}
+
+/** No waiting: each request leaves at once, as a single check does. */
+const NOW: Turn = async () => () => {};
+
 /** Checks a service once. */
 export async function checkOnce(
 	service: Service,
 	send: typeof fetch = fetch,
 	timeout = TIMEOUT_MS,
 	userAgent = USER_AGENT,
+	turn: Turn = NOW,
+): Promise<CheckResult> {
+	const done = await turn();
+	try {
+		return await checkNow(service, send, timeout, userAgent);
+	} finally {
+		// The connection is free once the answer is read or let go, which checkNow always does.
+		done();
+	}
+}
+
+async function checkNow(
+	service: Service,
+	send: typeof fetch,
+	timeout: number,
+	userAgent: string,
 ): Promise<CheckResult> {
 	const started = Date.now();
 	const result = (ok: boolean, status: number | null, error: string | null): CheckResult => ({
@@ -97,12 +155,18 @@ export async function checkOnce(
 export async function check(
 	service: Service,
 	send: typeof fetch = fetch,
-	{ timeout = TIMEOUT_MS, retryAfter = RETRY_AFTER_MS, userAgent = USER_AGENT } = {},
+	{
+		timeout = TIMEOUT_MS,
+		retryAfter = RETRY_AFTER_MS,
+		userAgent = USER_AGENT,
+		turn = NOW,
+	}: { timeout?: number; retryAfter?: number; userAgent?: string; turn?: Turn } = {},
 ): Promise<CheckResult> {
-	const first = await checkOnce(service, send, timeout, userAgent);
+	const first = await checkOnce(service, send, timeout, userAgent, turn);
 	if (first.ok) return first;
+	// The wait before the second try holds no turn, so others go meanwhile.
 	await new Promise((done) => setTimeout(done, retryAfter));
-	return checkOnce(service, send, timeout, userAgent);
+	return checkOnce(service, send, timeout, userAgent, turn);
 }
 
 function withLateJobs(result: CheckResult, body: string): CheckResult {

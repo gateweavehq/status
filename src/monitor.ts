@@ -1,6 +1,6 @@
 import { type AlertEnv, sendAlerts } from "./alerts";
 import { userAgentOf } from "./brand";
-import { type CheckResult, check, SLOW_MS } from "./check";
+import { type CheckResult, check, OPEN_REQUESTS, SLOW_MS, turns } from "./check";
 import { ConfigError, hiddenServicesOf, type Service, servicesOf } from "./config";
 import { DAY, dayOf, HOUR, MINUTE } from "./time";
 import { fileIncidents, type TrackEnv, type TrackReport } from "./track";
@@ -217,7 +217,8 @@ export async function tick(
 		send = fetch,
 		retryAfter,
 		slowMs = SLOW_MS,
-	}: { send?: typeof fetch; retryAfter?: number; slowMs?: number } = {},
+		timeout,
+	}: { send?: typeof fetch; retryAfter?: number; slowMs?: number; timeout?: number } = {},
 ): Promise<TickReport> {
 	const read = checkedServices(env);
 	const { hiddenError } = read;
@@ -244,6 +245,8 @@ export async function tick(
 
 	const userAgent = userAgentOf(env);
 	const due = dueServices(services, at);
+	// Six requests at a time, each timed from when it leaves (OPEN_REQUESTS).
+	const turn = turns(OPEN_REQUESTS);
 	const results = await Promise.all(
 		due.map((service) => {
 			// Over its binding: the same request, the same rules for up, time limit and failures.
@@ -251,7 +254,9 @@ export async function tick(
 			const by: typeof fetch = bound ? (input, init) => bound.fetch(input, init) : send;
 			return check(service, by, {
 				userAgent,
+				turn,
 				...(retryAfter === undefined ? {} : { retryAfter }),
+				...(timeout === undefined ? {} : { timeout }),
 			});
 		}),
 	);

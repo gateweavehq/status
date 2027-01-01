@@ -383,6 +383,114 @@ describe("the monitor", () => {
 	});
 });
 
+describe("many services at once", () => {
+	/**
+	 * A stand-in for the Worker runtime: six requests wait for their answer at once, and any more
+	 * wait for a free place, with their time limits running. A hung address answers never; the
+	 * others after 20 ms, as a healthy service does.
+	 */
+	function runtime() {
+		let open = 0;
+		let most = 0;
+		let sent = 0;
+		const asked = new Map<string, number>();
+		const queue: (() => void)[] = [];
+		const free = () => {
+			open--;
+			queue.shift()?.();
+		};
+		const send = ((input: RequestInfo | URL, init?: RequestInit) =>
+			new Promise<Response>((answer, fail) => {
+				asked.set(String(input), (asked.get(String(input)) ?? 0) + 1);
+				const signal = init?.signal;
+				const go = () => {
+					if (signal?.aborted) return fail(signal.reason);
+					open++;
+					sent++;
+					most = Math.max(most, open);
+					if (!String(input).includes("hung")) {
+						const later = setTimeout(() => {
+							free();
+							answer(new Response("ok"));
+						}, 20);
+						signal?.addEventListener("abort", () => {
+							clearTimeout(later);
+							free();
+							fail(signal.reason);
+						});
+						return;
+					}
+					signal?.addEventListener("abort", () => {
+						free();
+						fail(signal.reason);
+					});
+				};
+				if (open < 6) go();
+				else {
+					queue.push(go);
+					// Waiting in the runtime, the time limit runs all the same.
+					signal?.addEventListener("abort", () => {
+						const at = queue.indexOf(go);
+						if (at >= 0) {
+							queue.splice(at, 1);
+							fail(signal.reason);
+						}
+					});
+				}
+			})) as typeof fetch;
+		return { send, most: () => most, sent: () => sent, asked };
+	}
+
+	function many(hung: number, fine: number) {
+		return [
+			...Array.from({ length: hung }, (_, i) => ({
+				id: `hung${i}`,
+				name: `Hung ${i}`,
+				url: `https://hung.test/${i}`,
+			})),
+			...Array.from({ length: fine }, (_, i) => ({
+				id: `fine${i}`,
+				name: `Fine ${i}`,
+				url: `https://fine.test/${i}`,
+			})),
+		];
+	}
+
+	it.each([
+		{ hung: 2, fine: 2 },
+		{ hung: 12, fine: 4 },
+		{ hung: 30, fine: 10 },
+	])(
+		"never counts a service that answers as down because $hung others hang",
+		async ({ hung, fine }) => {
+			const { send, most, sent, asked } = runtime();
+			const report = await tick(
+				{ ...monitorEnv(), SERVICES: many(hung, fine) } as MonitorEnv,
+				Date.now() - MINUTE,
+				{
+					send,
+					retryAfter: 0,
+					slowMs: SLOW,
+					timeout: 100,
+				},
+			);
+			const fineResults = report.results.filter((result) => result.service.startsWith("fine"));
+			expect(fineResults).toHaveLength(fine);
+			for (const result of fineResults) {
+				expect(result).toMatchObject({ ok: true });
+				expect(result.ms).toBeLessThan(SLOW);
+			}
+			// A service that hangs is still seen down in the same run, after its second try.
+			const hungResults = report.results.filter((result) => result.service.startsWith("hung"));
+			expect(hungResults.every((result) => !result.ok)).toBe(true);
+			expect(most()).toBeLessThanOrEqual(6);
+			expect(sent()).toBe(hung * 2 + fine);
+			// Each one that answers was asked once: its first try never ran out of time while waiting.
+			for (let i = 0; i < fine; i++) expect(asked.get(`https://fine.test/${i}`)).toBe(1);
+		},
+	);
+});
+
 describe("the slow line", () => {
 	/** `count` passing checks a minute apart, each taking `ms`, newest first as `tick` reads them. */
 	const answers = (count: number, ms: number) =>

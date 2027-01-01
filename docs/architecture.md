@@ -13,10 +13,22 @@ does not stop checks, or the other way around.
 Cloud's, in `env.cloud`, are Website, ID, Track, Agents, Guard, Mail, Growth, Docs, PulseGate and Track demo. Each entry has an HTTPS URL and may name an expected status, text that
 must occur in its answer, and a Track team. `src/config.ts` checks the entries before use.
 
+An entry with `"public": false` is checked, alerted on and filed, but no public answer mentions it. It
+may set `everyMinutes` and `downAfter`. `dueServices` in `src/monitor.ts` picks the services of a
+minute: every public one first, then the others whose turn it is. Those with the same interval are
+spread over its minutes by their place in the list. At least one service is public, so every minute
+has a check; the run that finds a minute already checked and `/api/fresh` both rely on that.
+
+More such services can come from the secret `HIDDEN_SERVICES` (`hiddenServicesOf`), which keeps them out
+of `wrangler.jsonc`. Only `tick` reads it and joins it to `SERVICES`; no public answer does. If it can't
+be read, the run does its work for `SERVICES`, writes the page, and then fails.
+
 `src/check.ts` fetches each URL with a 10-second limit. It expects 200 unless the service says
 otherwise. Redirects are checked as answers, not followed. If `contains` is set, it reads up to
 64 KiB and checks for that text. A failed check is tried once more after two seconds. The result
 keeps the status, duration and a short error, never the answer's body. The checks run together.
+If a failed answer is JSON with a `jobs` list, the names of the late and failed jobs stay in memory
+for the alert mail of the same run, and nowhere else.
 
 `src/monitor.ts` skips a minute already in D1, saves the results and updates each service's state.
 It then sends due alerts and files incidents in Track. Each hour it removes check results older
@@ -24,16 +36,16 @@ than seven days.
 
 ## Incidents and alerts
 
-Two failed minutes in a row take a service down. The outage starts at the first failed minute;
-the first passing check closes it. Five passing but slow checks in a row, each taking more than
-three seconds, open a separate slow incident from the first slow minute. Three quick checks close
-it. An outage ends a slow incident, and the outage's alert takes over.
+Two failed checks in a row take a service down, or as many as its `downAfter` says. The outage
+starts at the first failed check; the first passing check closes it. Five passing but slow checks in
+a row, each taking more than three seconds, open a separate slow incident from the first slow check.
+Three quick checks close it. An outage ends a slow incident, and the outage's alert takes over.
 
 `src/manual.ts` is the signed `POST /api/manual` endpoint for entries a person writes: a manual
 incident, open until a second call ends it, or a maintenance window with a start and an end. A manual
 incident makes its service down on the page however the checks answer; maintenance never does. A post
 with a `requestId` is kept once: a unique index holds the id, and a repeat answers with the first
-entry.
+entry. A service that isn't public is refused like an unknown one.
 
 `src/alerts.ts` emails the start and recovery through the `EMAIL` binding when `ALERT_TO` is set.
 A run claims an alert with a conditional update before sending it, and records when it went, so one
@@ -86,8 +98,9 @@ No checked service's response body is stored.
 
 ## Page and API
 
-`src/status.ts` reads D1 for current states, the last 90 UTC days of counts, and up to 20 incidents
-for configured services from the last 30 days or still open. Open incidents come first; the query
+`src/status.ts` starts from the public services (`publicServicesOf`) and its queries name only those,
+so no other service's rows are read for an answer. It reads D1 for current states, the last 90 UTC
+days of counts, and up to 20 incidents for configured services from the last 30 days or still open. Open incidents come first; the query
 also counts all eligible incidents as `incidentTotal` before the cap. A service with no check in
 five minutes is `unknown`. `src/page.ts` renders the HTML on the server. It loads no outside script,
 font or image and reloads every minute.

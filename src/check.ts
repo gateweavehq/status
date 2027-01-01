@@ -9,6 +9,11 @@ export interface CheckResult {
 	/** How long the answer took, in milliseconds. */
 	ms: number;
 	error: string | null;
+	/**
+	 * Names of the late or failed jobs a failed answer listed, for the alert mail alone: never kept
+	 * in D1, filed or shown.
+	 */
+	lateJobs?: string[];
 }
 
 export const TIMEOUT_MS = 10_000;
@@ -21,6 +26,10 @@ export const SLOW_MS = 3_000;
 export const RETRY_AFTER_MS = 2_000;
 /** Bodies are read this far for `contains`; health answers are short. */
 const BODY_LIMIT = 64 * 1024;
+
+/** At most this many job names are quoted, each cut to this length. */
+const JOBS_LIMIT = 10;
+const JOB_NAME_LIMIT = 60;
 
 const USER_AGENT = "StatusMonitor/1";
 
@@ -52,8 +61,18 @@ export async function checkOnce(
 		return result(false, null, timedOut ? `No answer in ${timeout / 1000} s.` : "No connection.");
 	}
 	if (response.status !== service.expect) {
-		await response.body?.cancel();
-		return result(false, response.status, `Answered ${response.status}, not ${service.expect}.`);
+		const failed = result(
+			false,
+			response.status,
+			`Answered ${response.status}, not ${service.expect}.`,
+		);
+		if (!response.headers.get("content-type")?.toLowerCase().includes("json")) {
+			await response.body?.cancel();
+			return failed;
+		}
+		// What the answer says is an extra: the check has failed, whether it can be read or not.
+		const body = await readUpTo(response, BODY_LIMIT).catch(() => "");
+		return withLateJobs(failed, body);
 	}
 	if (service.contains !== undefined) {
 		let body: string;
@@ -63,7 +82,10 @@ export async function checkOnce(
 			return result(false, response.status, "The answer broke off.");
 		}
 		if (!body.includes(service.contains)) {
-			return result(false, response.status, "The answer isn't the one expected.");
+			return withLateJobs(
+				result(false, response.status, "The answer isn't the one expected."),
+				body,
+			);
 		}
 	} else {
 		await response.body?.cancel();
@@ -81,6 +103,40 @@ export async function check(
 	if (first.ok) return first;
 	await new Promise((done) => setTimeout(done, retryAfter));
 	return checkOnce(service, send, timeout, userAgent);
+}
+
+function withLateJobs(result: CheckResult, body: string): CheckResult {
+	const lateJobs = lateJobsIn(body);
+	return lateJobs.length > 0 ? { ...result, lateJobs } : result;
+}
+
+/**
+ * The names of the late or failed jobs in `{"jobs":[{"name":"…","state":"late"}]}`, and nothing
+ * else of the answer. Anything of another shape gives none. Control characters and line breaks
+ * become spaces, so that a name can't add lines to a mail.
+ */
+export function lateJobsIn(body: string): string[] {
+	let answer: unknown;
+	try {
+		answer = JSON.parse(body);
+	} catch {
+		return [];
+	}
+	const jobs = (answer as { jobs?: unknown } | null)?.jobs;
+	if (!Array.isArray(jobs)) return [];
+	const names = new Set<string>();
+	for (const job of jobs as unknown[]) {
+		const { name, state } = (job ?? {}) as { name?: unknown; state?: unknown };
+		if ((state !== "late" && state !== "failed") || typeof name !== "string") continue;
+		const clean = name.replace(/[\p{C}\p{Z}]+/gu, " ").trim();
+		if (clean === "") continue;
+		const letters = Array.from(clean);
+		names.add(
+			letters.length > JOB_NAME_LIMIT ? `${letters.slice(0, JOB_NAME_LIMIT).join("")}…` : clean,
+		);
+	}
+	const all = [...names];
+	return all.length > JOBS_LIMIT ? [...all.slice(0, JOBS_LIMIT), "and others"] : all;
 }
 
 async function readUpTo(response: Response, limit: number): Promise<string> {

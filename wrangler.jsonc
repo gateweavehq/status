@@ -30,7 +30,10 @@
 	"vars": {
 		// What is checked, in the order the page shows it. A service is up when its URL answers
 		// `expect` (200 by default) within 10 seconds, with `contains` in the body when that is set.
-		// `team` is a Track team's key, for incident issues. REPLACE these examples.
+		// `team` is a Track team's key, for incident issues. With `"public": false` a service is checked
+		// and alerted on, but nothing on the page or in its JSON says so; it may then set
+		// `everyMinutes` and `downAfter`. If others can read this file, put such services in the secret
+		// HIDDEN_SERVICES instead (docs/self-hosting.md). REPLACE these examples.
 		"SERVICES": [
 			{ "id": "site", "name": "Website", "url": "https://example.com/" },
 			{

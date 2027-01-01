@@ -101,7 +101,7 @@ export function markerOf(incident: Pick<Incident, "id">): string {
 	return `status-incident:${incident.id}`;
 }
 
-/** The issue's description: what the page already says, and no more. */
+/** The issue's description: what the page says of an incident, and no more. */
 export function descriptionOf(
 	incident: Incident,
 	service: Pick<Service, "name">,
@@ -262,7 +262,7 @@ async function claim(
  */
 export async function fileIncidents(
 	env: TrackEnv,
-	services: Pick<Service, "id" | "name" | "team">[],
+	services: Pick<Service, "id" | "name" | "team" | "public">[],
 	at: number,
 	send: typeof fetch = fetch,
 ): Promise<TrackReport> {
@@ -303,6 +303,8 @@ export async function fileIncidents(
 					if (current.track_issue === null) {
 						if (!(await claim(db, current, at, "file"))) return;
 						const title = titleOf(current, service);
+						// The page says nothing about a service that isn't public, so no link to it.
+						const pageUrl = known?.public === false ? undefined : brand.pageUrl;
 						// A service's own team, so a product's outage is on that product's board.
 						const team = known?.team ?? settings.team;
 						// An earlier try may have made the issue and died before noting it.
@@ -315,7 +317,7 @@ export async function fileIncidents(
 									workspace: settings.workspace,
 									team,
 									title,
-									description: descriptionOf(current, service, brand.pageUrl, brand.name),
+									description: descriptionOf(current, service, pageUrl, brand.name),
 									priority: current.kind === "slow" ? "medium" : "high",
 									...(settings.labels.length > 0 && { labels: settings.labels }),
 								}),

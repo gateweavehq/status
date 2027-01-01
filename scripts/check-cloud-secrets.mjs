@@ -1,9 +1,9 @@
 // Preflight of `bun run deploy:cloud`: refuses to go on unless the live Worker has the secrets the
-// error watch needs. It reads the secrets' names only (`wrangler secret list`), never a value, and
+// error watch needs, and says which optional ones it lacks. It reads the secrets' names only (`wrangler secret list`), never a value, and
 // prints only the names that are missing. Nothing is changed in Cloudflare.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { CLOUD_SECRETS, missingSecrets } from "./secrets.mjs";
+import { CLOUD_SECRETS, missingSecrets, OPTIONAL_CLOUD_SECRETS } from "./secrets.mjs";
 
 const wrangler = join(import.meta.dirname, "..", "node_modules", "wrangler", "bin", "wrangler.js");
 const run = spawnSync(
@@ -36,3 +36,6 @@ if (missing.length > 0) {
 	process.exit(1);
 }
 console.log("The Worker has the secrets the error watch needs.");
+for (const name of missingSecrets(run.stdout, OPTIONAL_CLOUD_SECRETS)) {
+	console.log(`The optional secret ${name} is not set.`);
+}

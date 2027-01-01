@@ -1,5 +1,5 @@
 import { brandOf, DEFAULT_NAME } from "./brand";
-import { SLOW_MS } from "./check";
+import { type CheckResult, SLOW_MS } from "./check";
 import type { Service } from "./config";
 import { ConfigError } from "./config";
 import { clock, duration, when } from "./time";
@@ -73,17 +73,20 @@ export interface AlertMessage {
 /** What to say about an incident: that it started, that it ended, or both at once. */
 export function messageFor(
 	incident: Incident,
-	service: Pick<Service, "name" | "url">,
+	service: Pick<Service, "name" | "url" | "public" | "everyMinutes">,
 	pageUrl: string | undefined,
 	product: string = DEFAULT_NAME,
+	lateJobs: string[] = [],
 ): AlertMessage {
-	const { name } = service;
+	const { name, everyMinutes = 1 } = service;
+	// The page says nothing about a service that isn't public, so its mail doesn't send anyone there.
+	const link = service.public === false ? undefined : pageUrl;
 	const started = `${clock(incident.started_at)} UTC on ${when(incident.started_at)}`;
 	const footer = [
 		"",
-		...(pageUrl ? [`Status: ${pageUrl}`, ""] : []),
+		...(link ? [`Status: ${link}`, ""] : []),
 		"--",
-		`${product} checks every minute.`,
+		`${product} checks every ${everyMinutes === 1 ? "minute" : `${everyMinutes} minutes`}.`,
 	];
 	if (incident.kind === "slow") return slowMessage(incident, service, started, footer);
 	if (incident.kind === "manual") return manualMessage(incident, name, started, footer);
@@ -93,6 +96,7 @@ export function messageFor(
 			text: [
 				`${name} has failed every check since ${started}.`,
 				`The last one: ${incident.error ?? "it failed"}`,
+				...(lateJobs.length > 0 ? [`Late or failed jobs: ${lateJobs.join(", ")}`] : []),
 				`Checked: ${service.url}`,
 				...footer,
 			].join("\n"),
@@ -197,12 +201,13 @@ function refused(error: unknown): boolean {
  * before it sends it. One that Email Service refuses is free again and tried on the next check, for
  * up to three days. One whose answer is lost, or whose run was cut off, keeps its claim: it is
  * taken over once after `ALERT_CLAIM_MS`, and counted as `unconfirmed` if that try says nothing
- * either.
+ * either. `results` are this run's checks, whose late jobs the mail about an outage's start names.
  */
 export async function sendAlerts(
 	env: AlertEnv,
 	services: Service[],
 	at: number,
+	results: Pick<CheckResult, "service" | "lateJobs">[] = [],
 ): Promise<{ sent: number; failed: number; unconfirmed?: number }> {
 	const mail = mailOf(env);
 	if (!mail || !env.EMAIL) return { sent: 0, failed: 0 };
@@ -244,7 +249,13 @@ export async function sendAlerts(
 			name: incident.service,
 			url: "",
 		};
-		const { subject, text } = messageFor(incident, service, brand.pageUrl, brand.name);
+		const { subject, text } = messageFor(
+			incident,
+			service,
+			brand.pageUrl,
+			brand.name,
+			results.find((result) => result.service === incident.service)?.lateJobs,
+		);
 		try {
 			await env.EMAIL.send({ from: mail.from, to: mail.to, subject, text });
 		} catch (error) {

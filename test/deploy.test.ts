@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLOUD_SECRETS, missingSecrets } from "../scripts/secrets.mjs";
+import { CLOUD_SECRETS, missingSecrets, OPTIONAL_CLOUD_SECRETS } from "../scripts/secrets.mjs";
 import { type BrandEnv, brandOf, userAgentOf } from "../src/brand";
 import { servicesOf } from "../src/config";
 import { errorWatchOf } from "../src/errors";
@@ -110,6 +110,15 @@ describe("the cloud deploy's secrets preflight", () => {
 		]);
 		expect(missingSecrets(list("ERROR_WATCH_ACCOUNT"))).toEqual(["ERROR_WATCH_ZONE"]);
 		expect(missingSecrets("[]")).toEqual(CLOUD_SECRETS);
+	});
+
+	it("knows HIDDEN_SERVICES as optional: its absence is said, and stops nothing", () => {
+		const without = list(...CLOUD_SECRETS);
+		expect(missingSecrets(without)).toEqual([]);
+		expect(missingSecrets(without, OPTIONAL_CLOUD_SECRETS)).toEqual(["HIDDEN_SERVICES"]);
+		expect(
+			missingSecrets(list(...CLOUD_SECRETS, "HIDDEN_SERVICES"), OPTIONAL_CLOUD_SECRETS),
+		).toEqual([]);
 	});
 
 	it("reads a list that has log lines around it", () => {

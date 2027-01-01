@@ -303,8 +303,9 @@ export async function fileIncidents(
 					if (current.track_issue === null) {
 						if (!(await claim(db, current, at, "file"))) return;
 						const title = titleOf(current, service);
-						// The page says nothing about a service that isn't public, so no link to it.
-						const pageUrl = known?.public === false ? undefined : brand.pageUrl;
+						// The page says nothing about a service that isn't public, so no link to it. One
+						// that is not in the settings now may have been such a service.
+						const pageUrl = known && known.public !== false ? brand.pageUrl : undefined;
 						// A service's own team, so a product's outage is on that product's board.
 						const team = known?.team ?? settings.team;
 						// An earlier try may have made the issue and died before noting it.

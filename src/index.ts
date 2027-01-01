@@ -145,9 +145,12 @@ export default {
 		if (failed?.status === "rejected") throw failed.reason;
 		// Last, when the public services are checked and their page is written: a run that fails is
 		// how a secret that can't be read gets noticed. The message quotes nothing from it.
-		if (checks.status === "fulfilled" && checks.value.hiddenError !== undefined) {
-			console.error(JSON.stringify({ configError: checks.value.hiddenError }));
-			throw new ConfigError(checks.value.hiddenError);
+		if (checks.status === "fulfilled") {
+			const said = [checks.value.hiddenError, ...(checks.value.bindingErrors ?? [])].filter(
+				(message): message is string => message !== undefined,
+			);
+			for (const configError of said) console.error(JSON.stringify({ configError }));
+			if (said.length > 0) throw new ConfigError(said.join(" "));
 		}
 	},
 } satisfies ExportedHandler<Env>;

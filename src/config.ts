@@ -3,7 +3,18 @@ export interface Service {
 	/** Short and stable: incidents and history are kept under it. */
 	id: string;
 	name: string;
+	/**
+	 * The address asked. For a service reached over a service binding, an address the binding carries
+	 * to it: no request leaves for it, and only its path means anything.
+	 */
 	url: string;
+	/**
+	 * The name of a service binding of this Worker that reaches it, instead of an address on the
+	 * internet: for a Worker of the same account that has no public address.
+	 */
+	binding?: string;
+	/** For a service with a `binding`: its place in its setting, such as `HIDDEN_SERVICES[2]`. */
+	entry?: string;
 	/** The status the URL answers when the service works. */
 	expect: number;
 	/** Text the body holds when the service works, if its status alone doesn't say. */
@@ -24,6 +35,10 @@ export class ConfigError extends Error {
 }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+/** A binding's name as Wrangler allows it in a variable's place. */
+const BINDING = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+/** A binding's request carries this host; the Worker behind it sees only the path. */
+export const BINDING_HOST = "https://service-binding.invalid";
 const TEAM = /^[A-Z][A-Z0-9]{0,9}$/;
 const MAX_EVERY_MINUTES = 60;
 const MAX_DOWN_AFTER = 10;
@@ -97,7 +112,7 @@ function entriesOf(
 		if (typeof item !== "object" || item === null)
 			throw new ConfigError(`${where} isn't an object.`);
 		const fields = item as Record<string, unknown>;
-		const { id, name, url, expect = 200, contains, team } = fields;
+		const { id, name, url, binding, path, expect = 200, contains, team } = fields;
 		const { public: shown = !secret, everyMinutes, downAfter } = fields;
 		if (typeof id !== "string" || !ID.test(id)) {
 			throw new ConfigError(`${where}.id is lower-case letters, digits and dashes, up to 32.`);
@@ -113,13 +128,34 @@ function entriesOf(
 		if (typeof name !== "string" || name.trim() === "" || name.length > 40) {
 			throw new ConfigError(`${where}.name is a name of up to 40 characters.`);
 		}
-		let parsed: URL;
-		try {
-			parsed = new URL(typeof url === "string" ? url : "");
-		} catch {
-			throw new ConfigError(`${where}.url isn't a URL.`);
+		if (url !== undefined && binding !== undefined) {
+			throw new ConfigError(`${where} names a url or a binding, not both.`);
 		}
-		if (parsed.protocol !== "https:") throw new ConfigError(`${where}.url is an https URL.`);
+		let parsed: URL;
+		if (binding !== undefined) {
+			if (typeof binding !== "string" || !BINDING.test(binding)) {
+				throw new ConfigError(`${where}.binding is a binding's name, such as BACKUP_JOBS.`);
+			}
+			const route = path ?? "/";
+			if (typeof route !== "string" || !route.startsWith("/") || route.startsWith("//")) {
+				throw new ConfigError(`${where}.path is a path that starts with one /, such as /health.`);
+			}
+			try {
+				parsed = new URL(route, BINDING_HOST);
+			} catch {
+				throw new ConfigError(`${where}.path is a path that starts with one /, such as /health.`);
+			}
+		} else {
+			if (path !== undefined) {
+				throw new ConfigError(`${where}.path goes with a binding; a url holds its own path.`);
+			}
+			try {
+				parsed = new URL(typeof url === "string" ? url : "");
+			} catch {
+				throw new ConfigError(`${where}.url isn't a URL.`);
+			}
+			if (parsed.protocol !== "https:") throw new ConfigError(`${where}.url is an https URL.`);
+		}
 		if (typeof expect !== "number" || !Number.isInteger(expect) || expect < 100 || expect > 599) {
 			throw new ConfigError(`${where}.expect is an HTTP status, such as 200.`);
 		}
@@ -148,6 +184,7 @@ function entriesOf(
 			id,
 			name: name.trim(),
 			url: parsed.href,
+			...(typeof binding === "string" ? { binding, entry: where } : {}),
 			expect,
 			...(contains ? { contains } : {}),
 			...(team ? { team } : {}),

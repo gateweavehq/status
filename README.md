@@ -28,7 +28,9 @@ which runs this code.
   like the others, but nothing a visitor can read says that it exists. The secret
   `HIDDEN_SERVICES` holds such services without naming them in `wrangler.jsonc`. Each may have its own interval
   and its own number of failures before an incident, which suits
-  [the health of scheduled jobs](docs/self-hosting.md#services-the-page-does-not-show).
+  [the health of scheduled jobs](docs/self-hosting.md#services-the-page-does-not-show). A Worker
+  of the same account with no public address is checked over a
+  [service binding](docs/self-hosting.md#a-service-with-no-public-address).
 - **Alerts** go by email through Email Service's binding to `ALERT_TO`. One that couldn't go is
   tried again each minute for three days, and an outage that ended before its alert went is told
   once.

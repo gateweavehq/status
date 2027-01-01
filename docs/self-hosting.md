@@ -171,6 +171,50 @@ Know this before you use it:
 - When you take a service off the page, a copy made before can still be served for up to five minutes.
 - Mails and issues about it carry no link to the page.
 
+### A service with no public address
+
+A Worker of your own account that has no address on the internet can be checked over a service
+binding. Give its entry `binding` and `path` in place of `url`; everything else is as for a url:
+what counts as up (`expect`, `contains`), the ten-second limit, the second try, `downAfter`, the
+alerts and Track.
+
+```json
+[
+	{
+		"id": "backup-jobs",
+		"name": "Backup jobs",
+		"binding": "BACKUP_JOBS",
+		"path": "/health/jobs",
+		"contains": "\"ok\":true",
+		"everyMinutes": 5,
+		"downAfter": 3
+	}
+]
+```
+
+Then add the binding to your `wrangler.jsonc`, with the name the entry uses. `service` is the name of
+the other Worker, and `entrypoint` the class it exports for the binding, if it has one:
+
+```jsonc
+"services": [
+	{ "binding": "BACKUP_JOBS", "service": "my-backup", "entrypoint": "JobHealth" }
+]
+```
+
+Wrangler does not pass bindings down to a named environment, so put it in the environment you deploy
+(`env.<name>.services`). Gateweave Cloud's own deployment does this in `env.cloud`.
+
+- An entry names a `url` or a `binding`, never both. `path` starts with one `/` (`/` without it), and
+  only goes with a `binding`.
+- The request goes to the other Worker only, with no address on the internet: its host is a
+  placeholder, `service-binding.invalid`, and only the path means anything to it.
+- If the Worker has no binding of that name, or the name is of another kind of binding, that service
+  is not checked. The others are, and then the scheduled run fails each minute with `configError` in
+  Workers Logs, giving the entry's place, such as `HIDDEN_SERVICES[1].binding isn't a service binding
+  of this Worker.`, and not the binding's name.
+- Mails say where it was checked as the path and the binding's name. Like the address of any hidden
+  service, no public answer says anything of it.
+
 **What it costs.** Each check is one request, or two when it fails, as it is tried again. It writes
 six D1 rows, and one more when it is deleted after a week. Fifteen services checked every five minutes
 make 4,320 checks a day: 4,320 to 8,640 requests, about 30,000 rows written and about 86,000 rows

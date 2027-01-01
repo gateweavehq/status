@@ -30,11 +30,13 @@ describe("wrangler.jsonc env.cloud", () => {
 		name: string;
 		routes: { pattern: string }[];
 		observability: { enabled: boolean; traces?: { enabled: boolean } };
+		services?: unknown[];
 		env: {
 			cloud: {
 				name: string;
 				routes: { pattern: string }[];
 				vars: Record<string, unknown>;
+				services?: { binding: string; service: string; entrypoint?: string }[];
 				observability: {
 					enabled: boolean;
 					redact_query_string?: boolean;
@@ -64,6 +66,14 @@ describe("wrangler.jsonc env.cloud", () => {
 		expect(observability.traces?.destinations ?? []).toEqual([]);
 		// The template a self-hoster deploys leaves traces off.
 		expect(config.observability.traces?.enabled ?? false).toBe(false);
+	});
+
+	it("reaches Backup's job health over a binding, and the template a self-hoster deploys doesn't", () => {
+		// Backup's own wrangler.jsonc names its Worker gateweave-backup, and JobHealth answers the binding.
+		expect(cloud.services).toEqual([
+			{ binding: "BACKUP_JOBS", service: "gateweave-backup", entrypoint: "JobHealth" },
+		]);
+		expect(config.services ?? []).toEqual([]);
 	});
 
 	it("has services the Worker accepts", () => {

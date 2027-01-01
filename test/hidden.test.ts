@@ -56,6 +56,38 @@ async function control(path: string, body?: unknown) {
 
 const late = () => control("/__set", { [HIDDEN_URL]: { status: 503, body: LATE } });
 
+/** A service binding that answers as the hidden jobs do when late, and notes what it was asked. */
+function boundJobs(
+	answer: () => Response = () =>
+		new Response(LATE, { status: 503, headers: { "content-type": "application/json" } }),
+) {
+	const asked: { path: string; method: string; userAgent: string | null }[] = [];
+	return {
+		asked,
+		binding: {
+			async fetch(input: RequestInfo | URL, init?: RequestInit) {
+				const request = new Request(input, init);
+				asked.push({
+					path: new URL(request.url).pathname,
+					method: request.method,
+					userAgent: request.headers.get("user-agent"),
+				});
+				return answer();
+			},
+		},
+	};
+}
+/** The hidden jobs, reached over a binding instead of an address. */
+const BOUND = {
+	id: "nightly-jobs",
+	name: "Zebra jobs",
+	binding: "ZEBRA_JOBS",
+	path: "/health/jobs",
+	public: false,
+	everyMinutes: 5,
+	downAfter: 3,
+};
+
 async function rows(sql: string) {
 	return (await env.DB.prepare(sql).all()).results;
 }
@@ -246,6 +278,132 @@ describe("the secret HIDDEN_SERVICES", () => {
 	});
 });
 
+describe("a service reached over a service binding", () => {
+	const known = servicesOf([SITE]);
+
+	it("is read with its binding and path instead of a url", () => {
+		expect(hiddenServicesOf(JSON.stringify([BOUND]), known)).toEqual([
+			{
+				id: "nightly-jobs",
+				name: "Zebra jobs",
+				url: "https://service-binding.invalid/health/jobs",
+				binding: "ZEBRA_JOBS",
+				entry: "HIDDEN_SERVICES[0]",
+				expect: 200,
+				public: false,
+				everyMinutes: 5,
+				downAfter: 3,
+			},
+		]);
+		const { path: _, ...noPath } = BOUND;
+		expect(hiddenServicesOf(JSON.stringify([noPath]), known)[0]?.url).toBe(
+			"https://service-binding.invalid/",
+		);
+	});
+
+	it("is refused unless it names exactly one of url and binding, each as written", () => {
+		const { binding: _, ...neither } = BOUND;
+		const wrong: [unknown, string][] = [
+			[{ ...BOUND, url: HIDDEN_URL }, "[0] names a url or a binding, not both"],
+			[neither, "[0].path goes with a binding"],
+			[{ ...neither, path: undefined }, "[0].url isn't a URL"],
+			[{ ...BOUND, binding: "zebra-jobs" }, "[0].binding is a binding's name"],
+			[{ ...BOUND, binding: 7 }, "[0].binding is a binding's name"],
+			[{ ...BOUND, path: "health" }, "[0].path is a path that starts with one /"],
+			[{ ...BOUND, path: "//jobs.test/health" }, "[0].path is a path that starts with one /"],
+			[{ ...HIDDEN, path: "/health" }, "[0].path goes with a binding"],
+		];
+		for (const [entry, message] of wrong) {
+			const read = () => hiddenServicesOf(JSON.stringify([entry]), known);
+			expect(read, message).toThrow(ConfigError);
+			expect(read, message).toThrow(message);
+			// Its errors give the entry's place, never its binding.
+			expect(() => read()).not.toThrow(/zebra/i);
+		}
+	});
+
+	it("is checked over its binding, by the same rules as a url, and alerted on", async () => {
+		const box = mailbox();
+		const jobs = boundJobs();
+		const on = envWith([SITE], box, {
+			HIDDEN_SERVICES: JSON.stringify([BOUND]),
+			ZEBRA_JOBS: jobs.binding,
+		});
+		const send = vi.fn(fetch);
+		// At 14:00, 14:05 and 14:10: down after its own three failures, as with an address.
+		const reports = await runs(on, T0, 11, { send });
+		expect(reports.flatMap((r) => r.changes)).toEqual([
+			{ service: "nightly-jobs", to: "down", at: T0 },
+		]);
+		expect(reports.every((r) => r.bindingErrors === undefined)).toBe(true);
+		// Each check tried twice, and none of it went to the internet.
+		expect(jobs.asked).toHaveLength(6);
+		expect(new Set(jobs.asked.map((a) => `${a.method} ${a.path}`))).toEqual(
+			new Set(["GET /health/jobs"]),
+		);
+		expect(jobs.asked[0]?.userAgent).toBeTruthy();
+		expect(send.mock.calls.map(([input]) => String(input))).not.toContain(
+			"https://service-binding.invalid/health/jobs",
+		);
+		expect(box.sent.map((m) => m.subject)).toEqual(["Zebra jobs is down"]);
+		expect(box.sent[0]?.text).toContain("quokka-export");
+		expect(box.sent[0]?.text).toContain("/health/jobs over the service binding ZEBRA_JOBS");
+		expect(box.sent[0]?.text).not.toContain("service-binding.invalid");
+	});
+
+	it("without its binding, costs its own checks only, and fails the run by the entry's place", async () => {
+		const at = Math.floor(Date.now() / MINUTE) * MINUTE;
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			// No binding of that name, or one that isn't a service binding.
+			for (const more of [{}, { ZEBRA_JOBS: env.DB }, { ZEBRA_JOBS: "zebra" }]) {
+				await env.DB.batch(
+					["check_result", "service_state", "incident"].map((table) =>
+						env.DB.prepare(`DELETE FROM ${table}`),
+					),
+				);
+				logged.mockClear();
+				const other = {
+					...HIDDEN,
+					id: "other",
+					name: "Other",
+					url: "https://o.test/",
+					everyMinutes: 1,
+				};
+				const on = envWith([SITE], undefined, {
+					HIDDEN_SERVICES: JSON.stringify([other, { ...BOUND, everyMinutes: 1 }]),
+					...more,
+				});
+				const [report] = await runs(on, at - 10 * MINUTE, 1);
+				expect(report?.bindingErrors).toEqual([
+					"HIDDEN_SERVICES[1].binding isn't a service binding of this Worker.",
+				]);
+				expect(report?.results.map((r) => r.service)).toEqual(["site", "other"]);
+				const error = await worker
+					.scheduled(
+						{ scheduledTime: at, cron: "* * * * *", noRetry() {} } as ScheduledController,
+						on,
+					)
+					.then(
+						() => undefined,
+						(thrown: unknown) => thrown,
+					);
+				expect(error).toBeInstanceOf(ConfigError);
+				const said = `${String(error)} ${JSON.stringify(logged.mock.calls)}`;
+				expect(said).toContain("HIDDEN_SERVICES[1].binding");
+				expect(said.toLowerCase()).not.toContain("zebra");
+				expect(await rows("SELECT DISTINCT service FROM check_result ORDER BY service")).toEqual([
+					{ service: "other" },
+					{ service: "site" },
+				]);
+			}
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+});
+
 describe("its checks", () => {
 	it("run at its own interval, in turns with others, after the public ones", () => {
 		const hidden = Array.from({ length: 15 }, (_, i) => ({ ...HIDDEN, id: `h${i}` }));
@@ -334,20 +492,27 @@ describe("its checks", () => {
 describe("what a visitor can read", () => {
 	const KEY = "test-manual-key-with-at-least-32-chars";
 
-	it.each(["SERVICES", "HIDDEN_SERVICES"])(
+	it.each(["SERVICES", "HIDDEN_SERVICES", "HIDDEN_SERVICES over a binding"])(
 		"has no trace of a service hidden in %s, in trouble in every way",
 		async (where) => {
 			const now = Math.floor(Date.now() / MINUTE) * MINUTE;
 			const clock = vi.spyOn(Date, "now").mockReturnValue(now + 1000);
 			try {
 				const hidden = { ...HIDDEN, everyMinutes: 1, downAfter: 1 };
+				const bound = { ...BOUND, everyMinutes: 1, downAfter: 1 };
 				const on =
 					where === "SERVICES"
 						? envWith([hidden, SITE], undefined, { MANUAL_KEY: KEY })
-						: envWith([SITE], undefined, {
-								MANUAL_KEY: KEY,
-								HIDDEN_SERVICES: JSON.stringify([hidden]),
-							});
+						: where === "HIDDEN_SERVICES"
+							? envWith([SITE], undefined, {
+									MANUAL_KEY: KEY,
+									HIDDEN_SERVICES: JSON.stringify([hidden]),
+								})
+							: envWith([SITE], undefined, {
+									MANUAL_KEY: KEY,
+									HIDDEN_SERVICES: JSON.stringify([bound]),
+									ZEBRA_JOBS: boundJobs().binding,
+								});
 				await late();
 				await runs(on, now - 2 * MINUTE, 3);
 				// Every kind of incident, open and over, and more than the page's cap of 20.
@@ -407,7 +572,7 @@ describe("what a visitor can read", () => {
 				expect(json.services).toHaveLength(1);
 
 				// Nor does a secret that can't be read change or break an answer.
-				if (where === "HIDDEN_SERVICES") {
+				if (where !== "SERVICES") {
 					const unreadable = { MANUAL_KEY: KEY, HIDDEN_SERVICES: `[{"name":"Zebra jobs",` };
 					expect(await askAll(envWith([SITE], undefined, unreadable))).toEqual(answers);
 				}

@@ -38,7 +38,10 @@ interface Mail {
 	to: string[];
 }
 
-/** Where alerts go, or undefined when nowhere is set up. A setting that is wrong is refused. */
+/**
+ * Where alerts go, or undefined when nowhere is set up or no sender is. A setting that is wrong
+ * is refused.
+ */
 export function mailOf(env: AlertEnv): Mail | undefined {
 	const to = (env.ALERT_TO ?? "")
 		.split(",")
@@ -51,6 +54,8 @@ export function mailOf(env: AlertEnv): Mail | undefined {
 	}
 	if (!env.EMAIL) throw new ConfigError("Alerts by email need the EMAIL binding.");
 	const value = env.ALERT_FROM?.trim() ?? "";
+	// Nothing can be sent without a sender. The rest of a run goes on, and says which is missing.
+	if (value === "") return undefined;
 	const named = /^(.*?)\s*<([^<>]+)>$/.exec(value);
 	const email = (named?.[2] ?? value).trim();
 	if (!ADDRESS.test(email)) throw new ConfigError("ALERT_FROM isn't an email address.");
@@ -58,10 +63,17 @@ export function mailOf(env: AlertEnv): Mail | undefined {
 	return { from: name ? { name, email } : email, to };
 }
 
+/** Whether someone is to be mailed and no sender is set. */
+function senderMissing(env: AlertEnv): boolean {
+	return Boolean(env.ALERT_TO?.replaceAll(",", "").trim()) && !env.ALERT_FROM?.trim();
+}
+
 /** Sends one message to ALERT_TO. Throws when nowhere is set up or Email Service refuses it. */
 export async function sendMail(env: AlertEnv, subject: string, text: string): Promise<void> {
 	const mail = mailOf(env);
-	if (!mail || !env.EMAIL) throw new Error("ALERT_TO names nobody.");
+	if (!mail || !env.EMAIL) {
+		throw new Error(senderMissing(env) ? "ALERT_FROM is not set." : "ALERT_TO names nobody.");
+	}
 	await env.EMAIL.send({ from: mail.from, to: mail.to, subject, text });
 }
 
@@ -219,7 +231,13 @@ export async function sendAlerts(
 	results: Pick<CheckResult, "service" | "lateJobs">[] = [],
 ): Promise<{ sent: number; failed: number; unconfirmed?: number }> {
 	const mail = mailOf(env);
-	if (!mail || !env.EMAIL) return { sent: 0, failed: 0 };
+	if (!mail || !env.EMAIL) {
+		// Once a run. What is owed stays owed, and goes once the sender is set, for up to three days.
+		if (senderMissing(env)) {
+			console.error(JSON.stringify({ alerts: "not sent", missing: "ALERT_FROM" }));
+		}
+		return { sent: 0, failed: 0 };
+	}
 	const stale = at - ALERT_CLAIM_MS;
 	// Both tries of these said nothing: counted once, so that they are not lost without a word.
 	const given = await env.DB.prepare(

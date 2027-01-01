@@ -9,6 +9,7 @@ Use Node.js 26 and Bun 1.5.0. The README describes the configuration in `wrangle
 
 ```sh
 bun install --frozen-lockfile
+bun run wrangler d1 migrations apply DB --local --env=
 bun run dev
 ```
 

@@ -2485,3 +2485,31 @@ describe("an alert is claimed before it is sent", () => {
 		expect(box.sent).toHaveLength(2);
 	});
 });
+
+describe("alerts with no sender set", () => {
+	it("send nothing, say which setting is missing once, and let the run go on", async () => {
+		await env.DB.prepare("INSERT INTO incident (service, started_at, error) VALUES (?1, ?2, ?3)")
+			.bind("track", T0, "Answered 503, not 200.")
+			.run();
+		const box = mailbox();
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const run = await tick({ ...monitorEnv(box), ALERT_FROM: "" }, T0 + MINUTE, {
+				retryAfter: 0,
+			});
+			// What comes after the alerts, filing in Track, still happens.
+			expect(run.track).toBeDefined();
+			expect(run.alerts).toEqual({ sent: 0, failed: 0 });
+			expect(box.sent).toHaveLength(0);
+			expect(logged.mock.calls).toEqual([
+				[JSON.stringify({ alerts: "not sent", missing: "ALERT_FROM" })],
+			]);
+
+			// The mail is still owed, and goes once the sender is set.
+			await sendAlerts(monitorEnv(box), [], T0 + 2 * MINUTE);
+			expect(box.sent).toHaveLength(1);
+		} finally {
+			logged.mockRestore();
+		}
+	});
+});

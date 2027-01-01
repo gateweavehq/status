@@ -1,7 +1,7 @@
 import { type AlertEnv, sendAlerts } from "./alerts";
 import { userAgentOf } from "./brand";
 import { type CheckResult, check, SLOW_MS } from "./check";
-import { servicesOf } from "./config";
+import { ConfigError, hiddenServicesOf, type Service, servicesOf } from "./config";
 import { DAY, dayOf, HOUR, MINUTE } from "./time";
 import { fileIncidents, type TrackEnv, type TrackReport } from "./track";
 
@@ -16,6 +16,8 @@ export const KEEP_CHECKS_MS = 7 * DAY;
 
 export interface MonitorEnv extends AlertEnv, TrackEnv {
 	SERVICES: unknown;
+	/** More services, none of them public, as JSON text (a secret). */
+	HIDDEN_SERVICES?: unknown;
 }
 
 /** A service's state as the database keeps it. */
@@ -81,11 +83,29 @@ export function slowAnswer(ms: number): string {
 	return `Answered in ${(ms / 1000).toFixed(1)} s.`;
 }
 
+/**
+ * The services to check in this minute, the public ones first: a Worker opens few connections at
+ * once, and a public service's timing must not hold the wait for another's. Services with the same
+ * longer interval take turns by their place in the list rather than all in one minute.
+ */
+export function dueServices(services: Service[], at: number): Service[] {
+	const minute = Math.floor(at / MINUTE);
+	const hidden = services.filter((service) => service.public === false);
+	return [
+		...services.filter((service) => service.public !== false),
+		...hidden.filter((service, place) => {
+			const every = service.everyMinutes ?? 1;
+			return minute % every === place % every;
+		}),
+	];
+}
+
 /** What a check makes of a service's state, and whether it went down or came back. */
 export function nextState(
 	before: ServiceState | undefined,
 	result: CheckResult,
 	at: number,
+	downAfter = DOWN_AFTER,
 ): { state: ServiceState; change?: Change } {
 	const prev = before ?? { status: "up" as const, since: at, failures: 0, failing_since: null };
 	const common = { service: result.service, checked_at: at, last_ms: result.ms };
@@ -105,7 +125,7 @@ export function nextState(
 	}
 	const failures = prev.failures + 1;
 	const failingSince = prev.failing_since ?? at;
-	const down = prev.status === "up" && failures >= DOWN_AFTER;
+	const down = prev.status === "up" && failures >= downAfter;
 	return {
 		state: {
 			...common,
@@ -129,11 +149,28 @@ export interface TickReport {
 	changes: Change[];
 	alerts: { sent: number; failed: number; unconfirmed?: number };
 	track: TrackReport;
+	/** Why `HIDDEN_SERVICES` couldn't be read, when it couldn't: its services weren't checked. */
+	hiddenError?: string;
 }
 
 /**
- * One minute's work: checks every service, keeps the results, takes services down or brings them
- * back, opens and closes incidents, sends the alerts that are due and files the incidents in Track.
+ * Every service to check: `SERVICES` and the secret's. A secret that can't be read costs its own
+ * services only, and says so, rather than stopping the checks of the others.
+ */
+function checkedServices(env: MonitorEnv): { services: Service[]; hiddenError?: string } {
+	const services = servicesOf(env.SERVICES);
+	try {
+		return { services: [...services, ...hiddenServicesOf(env.HIDDEN_SERVICES, services)] };
+	} catch (error) {
+		if (!(error instanceof ConfigError)) throw error;
+		return { services, hiddenError: error.message };
+	}
+}
+
+/**
+ * One minute's work: checks every service that is due, keeps the results, takes services down or
+ * brings them back, opens and closes incidents, sends the alerts that are due and files the
+ * incidents in Track.
  */
 export async function tick(
 	env: MonitorEnv,
@@ -144,7 +181,8 @@ export async function tick(
 		slowMs = SLOW_MS,
 	}: { send?: typeof fetch; retryAfter?: number; slowMs?: number } = {},
 ): Promise<TickReport> {
-	const services = servicesOf(env.SERVICES);
+	const { services, hiddenError } = checkedServices(env);
+	const unread = hiddenError === undefined ? {} : { hiddenError };
 	const at = Math.floor(scheduledTime / MINUTE) * MINUTE;
 	const done = await env.DB.prepare("SELECT 1 FROM check_result WHERE at = ?1 LIMIT 1")
 		.bind(at)
@@ -157,24 +195,37 @@ export async function tick(
 			changes: [],
 			alerts: { sent: 0, failed: 0 },
 			track: NO_TRACK,
+			...unread,
 		};
 	}
 
 	const userAgent = userAgentOf(env);
+	const due = dueServices(services, at);
 	const results = await Promise.all(
-		services.map((service) =>
+		due.map((service) =>
 			check(service, send, { userAgent, ...(retryAfter === undefined ? {} : { retryAfter }) }),
 		),
 	);
 	const db = env.DB;
 	const [stateRows, recentRows, slowRows] = await db.batch<unknown>([
 		db.prepare("SELECT * FROM service_state"),
-		// The checks before this one that a slow spell is worked out from.
+		// The checks before this one that a slow spell is worked out from: as many for a service with
+		// a longer interval, so further back. CROSS JOIN keeps SQLite to one index range a service.
 		db
 			.prepare(
-				"SELECT service, at, ok, ms FROM check_result WHERE at >= ?1 AND at < ?2 ORDER BY at DESC",
+				`SELECT c.service, c.at, c.ok, c.ms FROM json_each(?1) AS since
+					CROSS JOIN check_result AS c
+					ON c.service = since.key AND c.at >= since.value AND c.at < ?2
+					ORDER BY c.at DESC`,
 			)
-			.bind(at - SLOW_AFTER * MINUTE, at),
+			.bind(
+				JSON.stringify(
+					Object.fromEntries(
+						due.map(({ id, everyMinutes = 1 }) => [id, at - SLOW_AFTER * everyMinutes * MINUTE]),
+					),
+				),
+				at,
+			),
 		db.prepare("SELECT service FROM incident WHERE kind = 'slow' AND ended_at IS NULL"),
 	]);
 	const states = new Map(
@@ -193,8 +244,14 @@ export async function tick(
 	const day = dayOf(at);
 	const statements: D1PreparedStatement[] = [];
 	const changes: Change[] = [];
+	const downAfterOf = new Map(due.map((service) => [service.id, service.downAfter]));
 	for (const result of results) {
-		const { state, change } = nextState(states.get(result.service), result, at);
+		const { state, change } = nextState(
+			states.get(result.service),
+			result,
+			at,
+			downAfterOf.get(result.service),
+		);
 		statements.push(
 			db
 				.prepare(
@@ -283,8 +340,8 @@ export async function tick(
 		statements.push(db.prepare("DELETE FROM check_result WHERE at < ?1").bind(at - KEEP_CHECKS_MS));
 	}
 	await db.batch(statements);
-	const alerts = await sendAlerts(env, services, at);
+	const alerts = await sendAlerts(env, services, at, results);
 	// After the alerts, so Track being slow or down never holds an email back.
 	const track = await fileIncidents(env, services, at, send);
-	return { at, skipped: false, results, changes, alerts, track };
+	return { at, skipped: false, results, changes, alerts, track, ...unread };
 }

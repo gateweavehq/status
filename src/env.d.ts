@@ -35,6 +35,11 @@ interface StatusSettings {
 	 * Use at least 32 random characters; without it the endpoint is off.
 	 */
 	MANUAL_KEY?: string;
+	/**
+	 * More services to check, which no public answer mentions: JSON text, a list of entries as in
+	 * SERVICES. A secret, so that a public wrangler.jsonc doesn't name them.
+	 */
+	HIDDEN_SERVICES?: string;
 }
 
 interface Env extends StatusSettings {}

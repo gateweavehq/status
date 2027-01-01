@@ -24,6 +24,11 @@ which runs this code.
   than 3 seconds for five checks in a row. Three answers in time end it, and so does an outage,
   which then does the telling. On 2026-11-12 one of Gateweave's services took 3 to 6 seconds a page for ten minutes
   while every check passed; this is for that.
+- **A service can stay off the page.** With `"public": false` it is checked, alerted on and filed
+  like the others, but nothing a visitor can read says that it exists. The secret
+  `HIDDEN_SERVICES` holds such services without naming them in `wrangler.jsonc`. Each may have its own interval
+  and its own number of failures before an incident, which suits
+  [the health of scheduled jobs](docs/self-hosting.md#services-the-page-does-not-show).
 - **Alerts** go by email through Email Service's binding to `ALERT_TO`. One that couldn't go is
   tried again each minute for three days, and an outage that ended before its alert went is told
   once.
@@ -58,7 +63,8 @@ which runs this code.
   and reloads every minute unless you pause auto-refresh. `/api/status` has the same data as JSON,
   with `incidentTotal` giving the number that qualify before the display cap.
 - **What it keeps:** each check for a week, each day's counts and the incidents for good. No
-  answer's body is kept or shown, only its status and how long it took.
+  answer's body is kept or shown, only its status and how long it took. An outage's alert mail may
+  name the late jobs a JSON answer lists.
 
 It runs on Cloudflare, like what it checks, so it can't report an outage of Cloudflare itself. It
 reports the failures of one product: a bad deploy, a broken database, an expired certificate.

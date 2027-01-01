@@ -5,6 +5,9 @@
  */
 export const CLOUD_SECRETS = ["ERROR_WATCH_ACCOUNT", "ERROR_WATCH_ZONE"];
 
+/** Secrets the deployment may have: the preflight says when one is not set, and goes on. */
+export const OPTIONAL_CLOUD_SECRETS = ["HIDDEN_SERVICES"];
+
 /**
  * The names in `required` that `wrangler secret list --format json` did not list. `output` is
  * that command's text: a JSON array of `{ name, type }`, possibly with log lines around it. Only

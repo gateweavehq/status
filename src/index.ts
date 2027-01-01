@@ -143,5 +143,11 @@ export default {
 		}
 		const failed = [checks, watch].find((result) => result.status === "rejected");
 		if (failed?.status === "rejected") throw failed.reason;
+		// Last, when the public services are checked and their page is written: a run that fails is
+		// how a secret that can't be read gets noticed. The message quotes nothing from it.
+		if (checks.status === "fulfilled" && checks.value.hiddenError !== undefined) {
+			console.error(JSON.stringify({ configError: checks.value.hiddenError }));
+			throw new ConfigError(checks.value.hiddenError);
+		}
 	},
 } satisfies ExportedHandler<Env>;

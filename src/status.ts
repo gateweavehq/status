@@ -1,5 +1,5 @@
 import type { Incident } from "./alerts";
-import { type Service, servicesOf } from "./config";
+import { publicServicesOf, type Service } from "./config";
 import type { ServiceState } from "./monitor";
 import { DAY, dayOf, MINUTE } from "./time";
 
@@ -53,6 +53,8 @@ export interface StatusData {
 /**
  * When the last check ran, for any service: what a monitor outside Cloudflare asks to learn that
  * the checks themselves stopped, which the page alone tells it only in words. Null before any.
+ * It tells nothing of a service that isn't public: a public one is checked in every run, so the
+ * newest time is always theirs as well.
  */
 export async function lastCheckAt(env: { DB: D1Database }): Promise<number | null> {
 	const row = await env.DB.prepare("SELECT MAX(checked_at) AS at FROM service_state").first<{
@@ -61,17 +63,23 @@ export async function lastCheckAt(env: { DB: D1Database }): Promise<number | nul
 	return row?.at ?? null;
 }
 
-/** Where every service stands now, its last 90 days, and the recent incidents. */
+/** Where every public service stands now, its last 90 days, and the recent incidents. */
 export async function statusData(
 	env: { DB: D1Database; SERVICES: unknown },
 	now: number,
 ): Promise<StatusData> {
-	const services = servicesOf(env.SERVICES);
+	// Every row read below is a public service's: what isn't read can't reach an answer.
+	const services = publicServicesOf(env.SERVICES);
 	const first = dayOf(now - (DAYS - 1) * DAY);
 	const serviceIds = JSON.stringify(services.map((service) => service.id));
 	const [states, counts, incidents, openIncidents] = await env.DB.batch<unknown>([
-		env.DB.prepare("SELECT * FROM service_state"),
-		env.DB.prepare("SELECT service, day, checks, failures FROM daily WHERE day >= ?1").bind(first),
+		env.DB.prepare(
+			"SELECT * FROM service_state WHERE service IN (SELECT value FROM json_each(?1))",
+		).bind(serviceIds),
+		env.DB.prepare(
+			`SELECT service, day, checks, failures FROM daily
+				WHERE service IN (SELECT value FROM json_each(?2)) AND day >= ?1`,
+		).bind(first, serviceIds),
 		env.DB.prepare(
 			`SELECT incident.*, COUNT(*) OVER () AS total_count FROM incident
 				WHERE service IN (SELECT value FROM json_each(?2))
@@ -80,8 +88,9 @@ export async function statusData(
 		).bind(now - INCIDENT_DAYS * DAY, serviceIds),
 		env.DB.prepare(
 			`SELECT service, kind, MIN(started_at) AS started_at FROM incident
-				WHERE ended_at IS NULL AND kind IN ('slow', 'manual') GROUP BY service, kind`,
-		),
+				WHERE service IN (SELECT value FROM json_each(?1))
+				AND ended_at IS NULL AND kind IN ('slow', 'manual') GROUP BY service, kind`,
+		).bind(serviceIds),
 	]);
 	const stateOf = new Map(
 		((states?.results ?? []) as ServiceState[]).map((row) => [row.service, row]),

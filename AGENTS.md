@@ -44,7 +44,15 @@ enough); nothing leaves the machine. Query them with SQL at
 ## Rules
 
 - **Nothing a service answers is kept or shown** beyond its status and timing. Errors describe the
-  answer ("Answered 503, not 200."), never its body.
+  answer ("Answered 503, not 200."), never its body. The one exception goes by mail only: an alert
+  may quote the names of late jobs (`lateJobs` in `src/check.ts`), which are never kept in D1,
+  logged, filed or shown.
+- **A service with `"public": false` leaves no trace in a public answer:** not its name, address,
+  state or number. Whatever a visitor can read starts from `publicServicesOf` (`src/config.ts`),
+  and its queries name those services only. Only `tick` reads the secret `HIDDEN_SERVICES`, and its
+  errors quote nothing from it. Never put an entry of it in this public repository.
+  `test/hidden.test.ts` compares every public answer with
+  and without one; add a new route there.
 - **Migrations are append-only.** Never edit one that was merged.
 - **A D1 statement's text holds no value.** Production traces keep it (`db.query.text`), so values
   are bound (`?1`) and a statement interpolates only the code's fixed fragments

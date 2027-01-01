@@ -76,6 +76,7 @@ which Git ignores. There is no example file.
 | `ANALYTICS_TOKEN`                         | Reads Cloudflare analytics for `ERROR_WATCH`: Account Analytics Read on its account, Analytics Read on its zone.                                             |
 | `ERROR_WATCH_ACCOUNT`, `ERROR_WATCH_ZONE` | The account's and the zone's ids for `ERROR_WATCH`, needed when it leaves `account` and `zone` out (then the scheduled run fails every minute without them). |
 | `TRACK_KEY`                               | An agent member's key (made in the workspace's settings, under Agents), for filing issues. Needs all four `TRACK_*` variables.                               |
+| `HIDDEN_SERVICES`                         | Optional. More services to check that the page does not show, as JSON text (see [Services the page does not show](#services-the-page-does-not-show)).        |
 | `MANUAL_KEY`                              | At least 32 random characters. Turns on `POST /api/manual` for manual incidents and maintenance windows.                                                     |
 
 ## Watching your services
@@ -88,6 +89,92 @@ it. A service on a Custom Domain in the same zone as the Worker can be checked; 
 can't be fetched from a Worker on that zone.
 
 Watching other services is configuration only, not a code change.
+
+## Services the page does not show
+
+An entry with `"public": false` is checked, opens and closes incidents, and is alerted on and filed
+in Track like the others. The page, `/api/status` and every other public answer say nothing of it:
+not its name, address, state, incidents or number, and the page's headline does not count it. This
+suits an address that is only your own business, such as the health of a product's scheduled jobs.
+
+**Keep such services in the secret `HIDDEN_SERVICES`.** `"public": false` hides a service from
+visitors, but an entry in `wrangler.jsonc` can be read by everyone who can read that file. The secret
+is JSON text, a list of entries as in `SERVICES`:
+
+```json
+[
+	{
+		"id": "shop-jobs",
+		"name": "Shop jobs",
+		"url": "https://shop.example.com/health/jobs",
+		"contains": "\"ok\":true",
+		"everyMinutes": 5,
+		"downAfter": 3
+	}
+]
+```
+
+Write it to a file outside the repository and set the secret from that file, so that the value is not
+in your shell's history. Each time replaces the whole list:
+
+```sh
+bun run wrangler secret put HIDDEN_SERVICES < ../hidden-services.json
+# PowerShell:
+Get-Content -Raw ../hidden-services.json | bun run wrangler secret put HIDDEN_SERVICES
+```
+
+Add `--env <name>` if you deploy a named environment. Cloudflare holds up to 5 KB in one secret, some
+twenty such entries.
+
+- Every entry is hidden. `"public": false` may be left out, and `"public": true` is refused.
+- An `id` can be used once across both lists.
+- Missing or empty, the secret changes nothing.
+- If it can't be read, or one entry is wrong, none of its services is checked. The public services are
+  checked, alerted on and shown as always, and then the scheduled run fails each minute with
+  `configError` in Workers Logs. The message gives the entry's place in the list, such as
+  `HIDDEN_SERVICES[2].url isn't a URL.`, and never a name or an address. No mail says so unless the
+  error watch covers this Worker, so look at the logs after you set the secret.
+
+An entry with `"public": false` in `SERVICES` works the same way, for a file that only you can read.
+
+| Field          | What                                                    | Without it                                 |
+| -------------- | ------------------------------------------------------- | ------------------------------------------ |
+| `public`       | `false` keeps the service off the page                  | Public in `SERVICES`, hidden in the secret |
+| `everyMinutes` | Minutes between its checks, 1 to 60                     | Every minute                               |
+| `downAfter`    | Failed checks in a row before an incident, from 1 to 10 | 2                                          |
+
+With the example, an incident opens about ten minutes after the first failed check, and starts at
+that check. `everyMinutes` and `downAfter` are for services that are not public, as the page promises
+the same checks for all it shows; on a public one they are refused. Services with the same interval
+take turns, so they are not all checked in one minute. A slow spell still takes five slow checks in a
+row: 20 minutes from the first at this interval. At least one service must be public.
+
+An outage's alert mail can name what is late. If the failed answer's `content-type` is JSON and its
+body has a `jobs` list, the mail quotes the `name` of each job whose `state` is `late` or `failed`,
+up to ten, and nothing else of the answer:
+
+```json
+{ "ok": false, "jobs": [{ "name": "daily-export", "ageMinutes": 1500, "state": "late" }] }
+```
+
+The names are only in the mail; D1, the logs, Track and the page never get them. They come from the
+check of the same run, so a mail that is sent again in a minute without a check goes without them.
+This works for public services too. A job's name should hold nothing you wouldn't put in a mail.
+
+Know this before you use it:
+
+- `POST /api/manual` refuses an entry for such a service, in the words it has for an unknown one: an
+  entry is a notice on the page.
+- A service made public later brings its history and incidents with it. Give it a new `id` to start
+  without them.
+- Mails, Track issues, and the logs and traces in your Cloudflare account do name a hidden service.
+- When you take a service off the page, a copy made before can still be served for up to five minutes.
+- Mails and issues about it carry no link to the page.
+
+**What it costs.** Each check is one request, or two when it fails, as it is tried again. It writes
+six D1 rows, and one more when it is deleted after a week. Fifteen services checked every five minutes
+make 4,320 checks a day: 4,320 to 8,640 requests, about 30,000 rows written and about 86,000 rows
+read. Drawing the page reads none of their rows.
 
 ## The error watch
 
@@ -156,6 +243,9 @@ has already ended, the endpoint returns HTTP 409.
 An alert mail is claimed before it is sent. One that Email Service refuses is tried again on the next
 check. One whose answer is lost is tried once more after ten minutes; if that says nothing either,
 Workers Logs gets `alertsUnconfirmed`, and you should check the mailbox.
+
+A manual entry is for a public service only (see
+[Services the page does not show](#services-the-page-does-not-show)).
 
 A manual incident makes its service down on the page and sends alert email; a maintenance window
 is only shown for its planned time. Neither is filed in Track.
@@ -245,7 +335,7 @@ schema. It updates the live Worker `gateweave-status` in place. Never run plain 
 
 `bun run check:cloud-secrets` runs first and refuses to go on, changing nothing, unless the Worker
 has both secrets. It reads only the secrets' names (`wrangler secret list --env cloud`), never a
-value. Without them the scheduled run would fail every minute, because `ERROR_WATCH` no longer
+value. It also says when the optional `HIDDEN_SERVICES` is not set, and goes on. Without the two the scheduled run would fail every minute, because `ERROR_WATCH` no longer
 carries the ids; the checks and alerts would still run. Set them once, before the first deploy of
 this version:
 

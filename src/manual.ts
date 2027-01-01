@@ -1,4 +1,4 @@
-import { servicesOf } from "./config";
+import { publicServicesOf } from "./config";
 
 /** Settings the signed manual-entry endpoint needs. Without MANUAL_KEY it is off. */
 export interface ManualEnv {
@@ -108,7 +108,9 @@ export async function postManual(request: Request, env: ManualEnv): Promise<Resp
 		input.kind === "incident" ? "manual" : input.kind === "maintenance" ? "maintenance" : "";
 	if (!kind) return json("kind is incident or maintenance.", 400);
 	const service = typeof input.service === "string" ? input.service : "";
-	if (!servicesOf(env.SERVICES).some((known) => known.id === service)) {
+	// An entry is a notice on the page, so a service the page doesn't show is refused like an unknown
+	// one, in the same words.
+	if (!publicServicesOf(env.SERVICES).some((known) => known.id === service)) {
 		return json("service is not one of SERVICES.", 400);
 	}
 	const text = cleanText(input.text);

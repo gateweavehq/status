@@ -1,4 +1,4 @@
-import type { Incident } from "./alerts";
+import { endedByRemoval, type Incident } from "./alerts";
 import { brandOf } from "./brand";
 import { ConfigError, type Service } from "./config";
 import { clock, dayOf, duration, MINUTE } from "./time";
@@ -122,9 +122,16 @@ export function descriptionOf(
 }
 
 /** The comment for an incident's end. */
-export function endNote(incident: Incident, service: Pick<Service, "name">): string {
+export function endNote(
+	incident: Incident,
+	service: Pick<Service, "name">,
+	removed = false,
+): string {
 	const ended = incident.ended_at ?? incident.started_at;
 	const what = incident.kind === "slow" ? "slow for" : "down for";
+	if (removed) {
+		return `${service.name} is no longer checked: it was taken off the list at ${dayOf(ended)} ${clock(ended)} UTC, after ${what} ${duration(ended - incident.started_at)}. Whether it works now is not known.`;
+	}
 	return `${service.name} is over: it ended at ${dayOf(ended)} ${clock(ended)} UTC, after ${what} ${duration(ended - incident.started_at)}.`;
 }
 
@@ -339,7 +346,7 @@ export async function fileIncidents(
 					await callTool(settings, send, "add_comment", {
 						workspace: settings.workspace,
 						key: current.track_issue,
-						body: endNote(current, service),
+						body: endNote(current, service, await endedByRemoval(db, current, services)),
 					});
 					await db
 						.prepare(

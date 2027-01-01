@@ -37,10 +37,12 @@ than seven days.
 ## Incidents and alerts
 
 Two failed checks in a row take a service down, or as many as its `downAfter` says. The outage
-starts at the first failed check; the first passing check closes it. Five passing but slow checks in
+starts at the first failed check and ends at the first of two passing checks in a row. Five passing but slow checks in
 a row, each taking more than three seconds, open a separate slow incident from the first slow check.
 Three quick checks close it. An outage ends a slow incident, and the outage's alert takes over. An outage or slow incident of a
-service that is no longer in the settings is ended by the next run, with no mail and no Track entry.
+service that is no longer in the settings is ended by the next run and nothing new is filed. If its
+start was mailed, one mail says it is no longer checked, and an issue it has gets that as its comment.
+One last checked over a day before ends quietly.
 
 `src/manual.ts` is the signed `POST /api/manual` endpoint for entries a person writes: a manual
 incident, open until a second call ends it, or a maintenance window with a start and an end. The same
@@ -52,6 +54,8 @@ entry. A service that isn't public is refused like an unknown one.
 `src/alerts.ts` emails the start and recovery through the `EMAIL` binding when `ALERT_TO` is set.
 A run claims an alert with a conditional update before sending it, and records when it went, so one
 is sent once. A refused send frees the claim and is retried on later minutes for up to three days.
+Two or more incidents that ended with nothing sent about them go as one summary. The error watch logs
+how many of its alerts could not be sent, and how many it gave up after three days.
 A claim left by a lost answer or a cut-off run is taken over once after ten minutes; then it is
 logged as unconfirmed. The page still shows incidents without email settings.
 

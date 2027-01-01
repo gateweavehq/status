@@ -773,6 +773,22 @@ async function giveUpUnheard(db: D1Database, at: number): Promise<number> {
 }
 
 /**
+ * Lets go of alerts whose time to be sent ran out, and says how many, so that none is lost without a
+ * word. One that a run is sending right now is left to it.
+ */
+async function giveUpExpired(db: D1Database, at: number): Promise<number> {
+	const { results } = await db
+		.prepare(
+			`UPDATE error_alert SET retry_until = NULL, send_claim = NULL
+				WHERE retry_until <= ?1 AND (send_claim IS NULL OR CAST(send_claim AS INTEGER) <= ?2)
+				RETURNING key`,
+		)
+		.bind(at, at - ALERT_CLAIM_MS)
+		.all();
+	return results.length;
+}
+
+/**
  * Reserve the oldest unsent alert for each key before making the external call. A claim starts with
  * its time, and one left by a run that was cut off is taken over once after `ALERT_CLAIM_MS`. A
  * claim from before they carried a time reads as an old one.
@@ -783,7 +799,7 @@ async function deliverAlerts(
 	at: number,
 	brandName: string,
 	alert: (subject: string, text: string) => Promise<void>,
-): Promise<string[]> {
+): Promise<{ sent: string[]; failed: number }> {
 	const claim = `${at}:${crypto.randomUUID()}`;
 	const { results: due } = await db
 		.prepare(
@@ -803,7 +819,7 @@ async function deliverAlerts(
 		.all<QueuedAlert>();
 	due.sort((a, b) => a.window_end - b.window_end || a.queue_order - b.queue_order);
 	const first = due[0];
-	if (!first) return [];
+	if (!first) return { sent: [], failed: 0 };
 	const subject =
 		due.length === 1
 			? (first.subject ??
@@ -828,7 +844,7 @@ async function deliverAlerts(
 			.prepare("UPDATE error_alert SET send_claim = NULL WHERE send_claim IN (?1, ?1 || ?2)")
 			.bind(claim, AGAIN)
 			.run();
-		return [];
+		return { sent: [], failed: due.length };
 	}
 	await db
 		.prepare(
@@ -837,7 +853,7 @@ async function deliverAlerts(
 		)
 		.bind(claim, at, AGAIN)
 		.run();
-	return due.map((finding) => finding.key);
+	return { sent: due.map((finding) => finding.key), failed: 0 };
 }
 
 export interface WatchEnv {
@@ -857,6 +873,10 @@ export interface WatchReport {
 	alerted: string[];
 	/** How many alerts were given up because neither try was heard of, when there are any. */
 	unconfirmed?: number;
+	/** How many alerts could not be sent in this run and wait for the next, when there are any. */
+	failed?: number;
+	/** How many alerts were given up because their time to be sent ran out, when there are any. */
+	gaveUp?: number;
 }
 
 function watchFailure(windowEnd: number, text: string): Finding {
@@ -911,6 +931,7 @@ export async function watchErrors(
 	}
 	// Before the findings are recorded, so that one of this run can already queue.
 	const unconfirmed = await giveUpUnheard(db, at);
+	const gaveUp = await giveUpExpired(db, at);
 	const statements = findings.map((finding) => recordFinding(db, finding, at));
 	for (const row of changedBuckets) {
 		statements.push(
@@ -932,6 +953,13 @@ export async function watchErrors(
 		statements.push(db.prepare("DELETE FROM error_alert WHERE window_end < ?1").bind(at - KEEP_MS));
 	}
 	await db.batch(statements);
-	const alerted = await deliverAlerts(db, at, brand.name, alert);
-	return { ran: true, findings, alerted, ...(unconfirmed ? { unconfirmed } : {}) };
+	const { sent: alerted, failed } = await deliverAlerts(db, at, brand.name, alert);
+	return {
+		ran: true,
+		findings,
+		alerted,
+		...(unconfirmed ? { unconfirmed } : {}),
+		...(failed ? { failed } : {}),
+		...(gaveUp ? { gaveUp } : {}),
+	};
 }

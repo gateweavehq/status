@@ -7,6 +7,8 @@ import { fileIncidents, type TrackEnv, type TrackReport } from "./track";
 
 /** Failed checks in a row that take a service down: two, so about two minutes. */
 export const DOWN_AFTER = 2;
+/** Passing checks in a row that end an outage, so that one answer between failures does not. */
+export const UP_AFTER = 2;
 /** Slow answers in a row that make a service slow: five, so five minutes, past any one slow start. */
 export const SLOW_AFTER = 5;
 /** Answers in time in a row that end a slow spell. */
@@ -100,27 +102,47 @@ export function dueServices(services: Service[], at: number): Service[] {
 	];
 }
 
-/** What a check makes of a service's state, and whether it went down or came back. */
+/**
+ * What a check makes of a service's state, and whether it went down or came back. `previous` is the
+ * check before this one: a service that is down comes back once that one passed too, and the outage
+ * ended when it did.
+ */
 export function nextState(
 	before: ServiceState | undefined,
 	result: CheckResult,
 	at: number,
 	downAfter = DOWN_AFTER,
+	previous?: RecentCheck,
 ): { state: ServiceState; change?: Change } {
 	const prev = before ?? { status: "up" as const, since: at, failures: 0, failing_since: null };
 	const common = { service: result.service, checked_at: at, last_ms: result.ms };
 	if (result.ok) {
+		// UP_AFTER is two: this check and the one before it.
+		const first = previous?.ok && previous.at >= prev.since ? previous.at : undefined;
+		if (before?.status === "down" && first === undefined) {
+			return {
+				state: {
+					...common,
+					status: "down",
+					since: before.since,
+					failures: 0,
+					failing_since: null,
+					last_error: before.last_error,
+				},
+			};
+		}
 		const back = prev.status === "down";
+		const since = back ? (first ?? at) : prev.since;
 		return {
 			state: {
 				...common,
 				status: "up",
-				since: back ? at : prev.since,
+				since,
 				failures: 0,
 				failing_since: null,
 				last_error: null,
 			},
-			...(back ? { change: { service: result.service, to: "up" as const, at } } : {}),
+			...(back ? { change: { service: result.service, to: "up" as const, at: since } } : {}),
 		};
 	}
 	const failures = prev.failures + 1;
@@ -305,6 +327,7 @@ export async function tick(
 			result,
 			at,
 			downAfterOf.get(result.service),
+			recentOf.get(result.service)?.[0],
 		);
 		statements.push(
 			db
@@ -349,7 +372,7 @@ export async function tick(
 					.prepare(
 						"UPDATE incident SET ended_at = ?2 WHERE service = ?1 AND kind = 'down' AND ended_at IS NULL",
 					)
-					.bind(result.service, at),
+					.bind(result.service, change.at),
 			);
 		}
 		if (change) changes.push(change);
@@ -391,20 +414,26 @@ export async function tick(
 		if (turn) changes.push({ service: result.service, ...turn });
 	}
 	// An outage or slow spell of a service that is no longer set up would stay open for good, so it
-	// ends here, with no mail and nothing filed. Not while a list can't be read: its services are
-	// still set up. One whose binding is missing is set up too.
+	// ends here, with nothing newly filed. Whoever was mailed its start is told that it is no longer
+	// checked, and its issue gets that as its comment. One last checked over a day ago ends quietly:
+	// that is old news. Not while a list can't be read: its services are still set up. One whose
+	// binding is missing is set up too.
 	if (hiddenError === undefined) {
 		const configured = JSON.stringify(read.services.map((service) => service.id));
 		statements.push(
 			db
 				.prepare(
 					`UPDATE incident SET ended_at = ?1, alerted_at = COALESCE(alerted_at, ?1),
-						resolved_alerted_at = COALESCE(resolved_alerted_at, ?1),
-						track_gave_up_at = COALESCE(track_gave_up_at, ?1)
+						resolved_alerted_at = CASE WHEN alerted_at IS NOT NULL AND EXISTS (SELECT 1 FROM check_result AS c
+								WHERE c.service = incident.service AND c.at >= ?3)
+							THEN resolved_alerted_at ELSE COALESCE(resolved_alerted_at, ?1) END,
+						track_gave_up_at = CASE WHEN track_issue IS NOT NULL AND EXISTS (SELECT 1 FROM check_result AS c
+								WHERE c.service = incident.service AND c.at >= ?3)
+							THEN track_gave_up_at ELSE COALESCE(track_gave_up_at, ?1) END
 						WHERE kind IN ('down', 'slow') AND ended_at IS NULL
 						AND service NOT IN (SELECT value FROM json_each(?2))`,
 				)
-				.bind(at, configured),
+				.bind(at, configured, at - DAY),
 			// Put back later, it starts as up: a failure then opens a new outage.
 			db
 				.prepare(

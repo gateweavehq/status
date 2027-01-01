@@ -18,8 +18,8 @@ which runs this code.
 - **A check** fetches a service's URL and expects a status (200 by default) within 10 seconds, and,
   where set, a piece of text in the body. A redirect counts as an answer, not something to follow.
   A failed check is tried once more after two seconds, so one dropped request is not an outage.
-- **An incident** starts with the first failed check of two in a row and ends with the first check
-  that passes.
+- **An incident** starts with the first failed check of two in a row and ends once two checks in a
+  row pass, at the time of the first of them.
 - **A slow spell** is an incident of its own kind: a service that still answers, but took more
   than 3 seconds for five checks in a row. Three answers in time end it, and so does an outage,
   which then does the telling. On 2026-11-12 one of Gateweave's services took 3 to 6 seconds a page for ten minutes
@@ -33,7 +33,7 @@ which runs this code.
   [service binding](docs/self-hosting.md#a-service-with-no-public-address).
 - **Alerts** go by email through Email Service's binding to `ALERT_TO`. One that couldn't go is
   tried again each minute for three days, and an outage that ended before its alert went is told
-  once.
+  once. Several that ended that way, as after a time without `ALERT_TO`, are told in one mail.
 - **The error watch** catches what a health check can't: a page or API that broke while the
   service still answers. Every 15 minutes it asks Cloudflare's GraphQL analytics how often each
   watched host answered 5xx, each watched Worker had execution errors or response stream

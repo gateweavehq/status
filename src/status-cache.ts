@@ -1,5 +1,5 @@
 import { type BrandEnv, brandOf } from "./brand";
-import { ConfigError } from "./config";
+import { ConfigError, publicServicesOf } from "./config";
 import { renderPage } from "./page";
 import { type StatusData, statusData } from "./status";
 import { MINUTE } from "./time";
@@ -22,6 +22,8 @@ type Kind = "page" | "paused-page" | "json";
 const KINDS: readonly Kind[] = ["page", "paused-page", "json"];
 
 const SNAPSHOT_MS = 5 * MINUTE;
+/** A snapshot younger than this answers at once while a new one is read. */
+const FRESH_SNAPSHOT_MS = 90_000;
 const SNAPSHOT_STORAGE_CACHE_CONTROL = "public, max-age=0, s-maxage=300";
 const minuteReads = new Map<number, Promise<StatusData>>();
 
@@ -121,28 +123,51 @@ function readStatusData(env: StatusCacheEnv, minute: number, now: number): Promi
 	return read;
 }
 
-async function recentSnapshot(
+async function snapshotWithin(
 	kind: Kind,
 	host: string,
 	now: number,
+	maxAge: number,
 ): Promise<Response | undefined> {
 	const hit = await caches.default.match(snapshotKeyOf(kind, host)).catch(() => undefined);
 	if (!hit) return undefined;
 	const generatedAt = Date.parse(hit.headers.get("x-status-generated-at") ?? "");
-	if (!Number.isFinite(generatedAt) || generatedAt > now || now - generatedAt > SNAPSHOT_MS) {
+	if (!Number.isFinite(generatedAt) || generatedAt > now || now - generatedAt >= maxAge) {
 		return undefined;
 	}
 	const headers = new Headers(hit.headers);
+	// Not kept on: its age counts from when it was read, not from when it is handed out.
 	headers.set("cache-control", "public, max-age=5");
-	headers.set("x-status-snapshot", "recent-location");
 	return new Response(hit.body, { status: hit.status, headers });
 }
 
+/** Reads the state, renders it and keeps it for this minute and as the location's snapshot. */
+async function render(
+	env: StatusCacheEnv,
+	kind: Kind,
+	host: string,
+	now: number,
+): Promise<{ response: Response; write: () => Promise<void> }> {
+	const minute = Math.floor(now / MINUTE);
+	const response = responseFor(kind, await readStatusData(env, minute, now), env);
+	const copy = response.clone();
+	const write = async () => {
+		await Promise.all([
+			caches.default.put(keyOf(kind, minute, host), copy.clone()),
+			caches.default.put(snapshotKeyOf(kind, host), snapshotForStorage(copy)),
+		]).catch(() => {
+			console.error(JSON.stringify({ statusCache: "write-failed" }));
+		});
+	};
+	return { response, write };
+}
+
 /**
- * The cached answer for this minute, rendering it only when the cron has not. Cache API entries
- * are local to the Cloudflare location that wrote them; overlapping cold misses in one isolate there
- * share one D1 read; separate isolates can each start cold, and a bounded recent snapshot is the fallback when D1 fails. A cache failure
- * is never a reason for the status page itself to fail.
+ * The cached answer for this minute. Without one, a snapshot under 90 seconds old answers at once and
+ * the state is read behind it; otherwise it is read first. Cache API entries are local to the
+ * Cloudflare location that wrote them; overlapping cold misses in one isolate there share one D1 read;
+ * separate isolates can each start cold, and a bounded recent snapshot is the fallback when D1 fails.
+ * A cache failure is never a reason for the status page itself to fail.
  */
 export async function cachedStatus(
 	env: StatusCacheEnv,
@@ -152,27 +177,32 @@ export async function cachedStatus(
 ): Promise<Response> {
 	const now = Date.now();
 	const minute = Math.floor(now / MINUTE);
-	const key = keyOf(kind, minute, host);
-	const hit = await caches.default.match(key).catch(() => undefined);
+	const hit = await caches.default.match(keyOf(kind, minute, host)).catch(() => undefined);
 	if (hit) return hit;
-	let data: StatusData;
+	const fresh = ctx ? await snapshotWithin(kind, host, now, FRESH_SNAPSHOT_MS) : undefined;
+	if (ctx && fresh) {
+		// A setting set wrong answers as itself, not with what was read before it changed.
+		publicServicesOf(env.SERVICES);
+		ctx.waitUntil(
+			render(env, kind, host, now).then(
+				({ write }) => write(),
+				() => console.error(JSON.stringify({ statusCache: "refresh-failed" })),
+			),
+		);
+		return fresh;
+	}
+	let rendered: Awaited<ReturnType<typeof render>>;
 	try {
-		data = await readStatusData(env, minute, now);
+		rendered = await render(env, kind, host, now);
 	} catch (error) {
 		// A setting set wrong stays wrong until it is fixed: an older page would only hide it.
 		if (error instanceof ConfigError) throw error;
-		const snapshot = await recentSnapshot(kind, host, now);
-		if (snapshot) return snapshot;
-		throw error;
+		const snapshot = await snapshotWithin(kind, host, now, SNAPSHOT_MS + 1);
+		if (!snapshot) throw error;
+		snapshot.headers.set("x-status-snapshot", "recent-location");
+		return snapshot;
 	}
-	const response = responseFor(kind, data, env);
-	const write = Promise.all([
-		caches.default.put(key, response.clone()),
-		caches.default.put(snapshotKeyOf(kind, host), snapshotForStorage(response.clone())),
-	]).catch(() => {
-		console.error(JSON.stringify({ statusCache: "write-failed" }));
-	});
-	if (ctx) ctx.waitUntil(write);
-	else await write;
-	return response;
+	if (ctx) ctx.waitUntil(rendered.write());
+	else await rendered.write();
+	return rendered.response;
 }

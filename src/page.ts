@@ -8,7 +8,7 @@ import {
 	type ServiceStatus,
 	type StatusData,
 } from "./status";
-import { clock, duration, when } from "./time";
+import { clock, dayOf, duration, when } from "./time";
 
 /** The page's icon: a neutral mark, with no brand. */
 export const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><title>Status</title><rect width="32" height="32" rx="8" fill="#18181b"/><circle cx="16" cy="16" r="7" fill="none" stroke="#fafafa" stroke-width="3"/><circle cx="16" cy="16" r="2.6" fill="#4ade80"/></svg>`;
@@ -100,19 +100,22 @@ const KIND: Record<IncidentView["kind"], string> = {
 function incidentItem(incident: IncidentView, now: number): string {
 	const started = `${when(incident.startedAt)}, ${clock(incident.startedAt)}`;
 	const kind = KIND[incident.kind];
+	// The end of a range, with its day when that isn't the day the range starts on.
+	const until = (end: number) =>
+		dayOf(end) === dayOf(incident.startedAt) ? clock(end) : `${when(end)}, ${clock(end)}`;
 	let what: string;
 	if (incident.kind === "maintenance" && incident.endedAt !== null) {
 		const ended = `${when(incident.endedAt)}, ${clock(incident.endedAt)}`;
 		if (now < incident.startedAt) what = `${kind} planned for ${started}–${ended} UTC`;
 		else if (now < incident.endedAt) what = `${kind} since ${started} UTC, until ${ended} UTC`;
 		else {
-			what = `${kind} for ${duration(incident.endedAt - incident.startedAt)} · ${started}–${clock(incident.endedAt)} UTC`;
+			what = `${kind} for ${duration(incident.endedAt - incident.startedAt)} · ${started}–${until(incident.endedAt)} UTC`;
 		}
 	} else {
 		what =
 			incident.endedAt === null
 				? `${kind} since ${started} UTC (${duration(now - incident.startedAt)} so far)`
-				: `${kind} for ${duration(incident.endedAt - incident.startedAt)} · ${started}–${clock(incident.endedAt)} UTC`;
+				: `${kind} for ${duration(incident.endedAt - incident.startedAt)} · ${started}–${until(incident.endedAt)} UTC`;
 	}
 	const error = incident.error ? `<p class="error">${esc(incident.error)}</p>` : "";
 	const open =

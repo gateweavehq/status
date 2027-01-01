@@ -39,6 +39,8 @@ function fakeTrack() {
 		failing: undefined as number | "network" | undefined,
 		/** Make the issue, then fail as if the answer got lost. */
 		loseNextAnswer: false,
+		/** What a tool refuses a comment with, as Track words it. */
+		refusing: undefined as string | undefined,
 		send: (async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input instanceof Request ? input.url : input);
 			if (url !== TRACK_ENDPOINT) return fetch(input, init);
@@ -56,6 +58,10 @@ function fakeTrack() {
 			if (fake.failing === "network") throw new TypeError("network lost");
 			if (fake.failing !== undefined) return new Response("down", { status: fake.failing });
 			const args = body.params.arguments;
+			if (fake.refusing !== undefined && body.params.name === "add_comment") {
+				const result = { content: [{ type: "text", text: fake.refusing }], isError: true };
+				return Response.json({ jsonrpc: "2.0", id: 1, result });
+			}
 			let result: Record<string, unknown>;
 			if (body.params.name === "create_issue") {
 				const key = `OPS-${1 + fake.issues.length}`;
@@ -458,7 +464,14 @@ describe("filing an incident in Track", () => {
 		await run(T0, track, undefined, {});
 		await run(T0 + MINUTE, track, undefined, {});
 		const down = await run(T0 + 2 * MINUTE, track, undefined, {});
-		expect(down.track).toEqual({ filed: 0, noted: 0, failed: 0, gaveUp: 0, misconfigured: false });
+		expect(down.track).toEqual({
+			filed: 0,
+			noted: 0,
+			failed: 0,
+			gaveUp: 0,
+			gone: 0,
+			misconfigured: false,
+		});
 		expect(track.calls).toEqual([]);
 		expect(await rows("SELECT track_issue, track_attempts FROM incident")).toEqual([
 			{ track_issue: null, track_attempts: 0 },
@@ -535,5 +548,57 @@ describe("the issue description", () => {
 		expect(descriptionOf(incident, { name: "Track" }, "https://s.test/", "Status")).toContain(
 			"Status page: https://s.test/",
 		);
+	});
+});
+
+describe("an issue that is no longer in Track", () => {
+	const issueOf = () =>
+		rows("SELECT track_issue, track_gave_up_at, track_closed_noted_at FROM incident");
+
+	/** Two good checks end the outage; the second run sends the end comment. */
+	async function recovery(track: ReturnType<typeof fakeTrack>) {
+		await control("/__reset");
+		await run(T0 + 3 * MINUTE, track);
+		return run(T0 + 4 * MINUTE, track);
+	}
+
+	it("is let go at the end comment, said once, and not filed again", async () => {
+		const track = fakeTrack();
+		await outage(track);
+		track.refusing = "Issue OPS-1 not found.";
+		const report = await recovery(track);
+
+		expect(report.track).toMatchObject({ gone: 1, failed: 0, noted: 0 });
+		expect(await issueOf()).toEqual([
+			{ track_issue: null, track_gave_up_at: T0 + 4 * MINUTE, track_closed_noted_at: null },
+		]);
+		const calls = track.calls.length;
+		const later = await run(T0 + 60 * MINUTE, track);
+		expect(later.track).toMatchObject({ gone: 0, filed: 0, failed: 0 });
+		expect(track.calls).toHaveLength(calls);
+	});
+
+	it.each([
+		'Workspace "gateweave" not found. See list_workspaces.',
+		"Issue OPS-10 not found.",
+		"Comments are off.",
+	])("is kept when Track says: %s", async (answer) => {
+		const track = fakeTrack();
+		await outage(track);
+		track.refusing = answer;
+		const report = await recovery(track);
+
+		expect(report.track).toMatchObject({ gone: 0, failed: 1 });
+		expect(await issueOf()).toMatchObject([{ track_issue: "OPS-1", track_gave_up_at: null }]);
+	});
+
+	it("is kept while Track answers 404 for the whole address", async () => {
+		const track = fakeTrack();
+		await outage(track);
+		track.failing = 404;
+		const report = await recovery(track);
+
+		expect(report.track).toMatchObject({ gone: 0, failed: 1 });
+		expect(await issueOf()).toMatchObject([{ track_issue: "OPS-1", track_gave_up_at: null }]);
 	});
 });

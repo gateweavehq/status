@@ -54,7 +54,9 @@ which runs this code.
   `status-incident:<id>`, and a retry that may follow a lost answer looks for the issue by its title
   before making another. Filing comes after the alert and never holds it back or fails the run: a
   filing or comment that fails is tried again with a growing wait (a minute, up to half an hour),
-  for three days, then given up and logged once. It needs the settings below. When you turn them
+  for three days, then given up and logged once. When Track answers that it has no issue under the
+  kept key (it was deleted or moved there), the key is forgotten, that is logged, and the ended
+  incident is not filed again. It needs the settings below. When you turn them
   on, incidents from the last three days are filed too, ended ones included. Older ones are not.
 - **Manual entries** are posted to the signed `/api/manual` endpoint with the `MANUAL_KEY` secret:
   a manual incident makes its service down until it is ended, and a maintenance window is shown for

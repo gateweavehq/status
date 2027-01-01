@@ -161,7 +161,14 @@ export function nextState(
 	};
 }
 
-const NO_TRACK: TrackReport = { filed: 0, noted: 0, failed: 0, gaveUp: 0, misconfigured: false };
+const NO_TRACK: TrackReport = {
+	filed: 0,
+	noted: 0,
+	failed: 0,
+	gaveUp: 0,
+	gone: 0,
+	misconfigured: false,
+};
 
 export interface TickReport {
 	at: number;

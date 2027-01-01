@@ -120,12 +120,9 @@ export default {
 			}
 			// Counts only: what Track answered, and the key, are never logged.
 			const { track } = checks.value;
-			if (track.filed > 0 || track.noted > 0 || track.gaveUp > 0) {
-				console.log(
-					JSON.stringify({
-						track: { filed: track.filed, noted: track.noted, gaveUp: track.gaveUp },
-					}),
-				);
+			const { filed, noted, gaveUp, gone } = track;
+			if (filed > 0 || noted > 0 || gaveUp > 0 || gone > 0) {
+				console.log(JSON.stringify({ track: { filed, noted, gaveUp, gone } }));
 			}
 			if (track.failed > 0 || track.misconfigured) {
 				console.error(

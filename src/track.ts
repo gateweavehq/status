@@ -46,6 +46,8 @@ export interface TrackReport {
 	noted: number;
 	failed: number;
 	gaveUp: number;
+	/** Issues Track no longer has under their key: the key is forgotten. */
+	gone: number;
 	/** True when the settings are only part there, or wrong. Nothing is filed then. */
 	misconfigured: boolean;
 }
@@ -145,6 +147,9 @@ class TrackError extends Error {
 	override name = "TrackError";
 }
 
+/** Track says it has no issue under the key asked for. */
+class IssueGone extends TrackError {}
+
 /**
  * One MCP tool call, as plain JSON-RPC over POST. Track's endpoint serves each request on its own
  * (no session), so there is no `initialize` first. The key is only ever sent, never kept.
@@ -186,8 +191,18 @@ async function callTool(
 	if (error !== undefined || typeof result !== "object" || result === null) {
 		throw new TrackError("Track refused the call.");
 	}
-	const call = result as { isError?: boolean; structuredContent?: unknown };
-	if (call.isError) throw new TrackError("Track refused the call.");
+	const call = result as {
+		isError?: boolean;
+		content?: { text?: unknown }[];
+		structuredContent?: unknown;
+	};
+	if (call.isError) {
+		// Only Track's own words for this very key count. Anything else may pass.
+		if (args.key !== undefined && call.content?.[0]?.text === `Issue ${args.key} not found.`) {
+			throw new IssueGone("Track no longer has the issue.");
+		}
+		throw new TrackError("Track refused the call.");
+	}
 	if (typeof call.structuredContent !== "object" || call.structuredContent === null) {
 		throw new TrackError("Track's answer had no result.");
 	}
@@ -273,7 +288,14 @@ export async function fileIncidents(
 	at: number,
 	send: typeof fetch = fetch,
 ): Promise<TrackReport> {
-	const report: TrackReport = { filed: 0, noted: 0, failed: 0, gaveUp: 0, misconfigured: false };
+	const report: TrackReport = {
+		filed: 0,
+		noted: 0,
+		failed: 0,
+		gaveUp: 0,
+		gone: 0,
+		misconfigured: false,
+	};
 	try {
 		const settings = trackOf(env);
 		if (!settings) return report;
@@ -356,8 +378,20 @@ export async function fileIncidents(
 						.bind(current.id, at)
 						.run();
 					report.noted++;
-				} catch {
-					report.failed++;
+				} catch (error) {
+					if (!(error instanceof IssueGone)) {
+						report.failed++;
+						return;
+					}
+					// Nothing is left to comment on. Given up too, so the incident is not filed again.
+					await db
+						.prepare(
+							`UPDATE incident SET track_issue = NULL, track_gave_up_at = ?2, track_retry_at = NULL
+								WHERE id = ?1`,
+						)
+						.bind(current.id, at)
+						.run();
+					report.gone++;
 				}
 			}),
 		);

@@ -1559,6 +1559,44 @@ describe("the page", () => {
 		}
 	});
 
+	it("names the end's day when an incident ends on another one", () => {
+		const startedAt = Date.UTC(2026, 11, 30, 23, 0);
+		const endedAt = Date.UTC(2027, 0, 1, 1, 0);
+		const listed = (kind: "down" | "maintenance", end: number) =>
+			renderPage({
+				now: end + MINUTE,
+				status: "up",
+				services: [],
+				incidents: [
+					{ service: "track", name: "Track", kind, startedAt, endedAt: end, error: null },
+				],
+				incidentTotal: 1,
+			});
+		for (const kind of ["down", "maintenance"] as const) {
+			expect(listed(kind, endedAt)).toContain("30 Dec 2026, 23:00–1 Jan 2027, 01:00 UTC");
+			expect(listed(kind, startedAt + 30 * MINUTE)).toContain("30 Dec 2026, 23:00–23:30 UTC");
+		}
+	});
+
+	it("names the end's day in a mail about an incident that ends on another one", () => {
+		const incident = {
+			id: 1,
+			service: "track",
+			started_at: Date.UTC(2026, 11, 30, 23, 0),
+			ended_at: Date.UTC(2027, 0, 1, 1, 0),
+			error: null,
+			alerted_at: null,
+			resolved_alerted_at: null,
+		};
+		for (const kind of ["down", "slow"] as const) {
+			const text = (alerted_at: number | null) =>
+				messageFor({ ...incident, kind, alerted_at }, { name: "Track", url: TRACK }, undefined)
+					.text;
+			expect(text(null)).toContain("from 23:00 UTC on 30 Dec 2026 until 01:00 UTC on 1 Jan 2027.");
+			expect(text(incident.started_at)).toContain("since 01:00 UTC on 1 Jan 2027, after");
+		}
+	});
+
 	it("names what is down, and lists the incident", async () => {
 		const now = Date.now();
 		await answer(TRACK, { status: 503 });

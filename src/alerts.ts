@@ -2,7 +2,7 @@ import { brandOf, DEFAULT_NAME } from "./brand";
 import { type CheckResult, SLOW_MS } from "./check";
 import type { Service } from "./config";
 import { ConfigError } from "./config";
-import { clock, duration, when } from "./time";
+import { clock, dayOf, duration, when } from "./time";
 
 /** The settings alerts need. Without ALERT_TO, incidents are only shown on the page. */
 export interface AlertEnv {
@@ -70,6 +70,12 @@ export interface AlertMessage {
 	text: string;
 }
 
+/** When an incident ended, with its day when that isn't the day it started on. */
+function endOf(startedAt: number, endedAt: number): string {
+	const time = `${clock(endedAt)} UTC`;
+	return dayOf(endedAt) === dayOf(startedAt) ? time : `${time} on ${when(endedAt)}`;
+}
+
 /** What to say about an incident: that it started, that it ended, or both at once. */
 export function messageFor(
 	incident: Incident,
@@ -103,11 +109,12 @@ export function messageFor(
 		};
 	}
 	const lasted = duration(incident.ended_at - incident.started_at);
+	const ended = endOf(incident.started_at, incident.ended_at);
 	if (incident.alerted_at === null) {
 		return {
 			subject: `${name} was down for ${lasted}`,
 			text: [
-				`${name} failed every check from ${started} until ${clock(incident.ended_at)} UTC.`,
+				`${name} failed every check from ${started} until ${ended}.`,
 				`What it answered: ${incident.error ?? "it failed"}`,
 				...footer,
 			].join("\n"),
@@ -116,7 +123,7 @@ export function messageFor(
 	return {
 		subject: `${name} is back up`,
 		text: [
-			`${name} works again since ${clock(incident.ended_at)} UTC, after ${lasted} down (from ${started}).`,
+			`${name} works again since ${ended}, after ${lasted} down (from ${started}).`,
 			...footer,
 		].join("\n"),
 	};
@@ -162,11 +169,12 @@ function slowMessage(
 		};
 	}
 	const lasted = duration(incident.ended_at - incident.started_at);
+	const ended = endOf(incident.started_at, incident.ended_at);
 	if (incident.alerted_at === null) {
 		return {
 			subject: `${name} was slow for ${lasted}`,
 			text: [
-				`${name} took more than ${line} to answer every check from ${started} until ${clock(incident.ended_at)} UTC.`,
+				`${name} took more than ${line} to answer every check from ${started} until ${ended}.`,
 				...footer,
 			].join("\n"),
 		};
@@ -174,7 +182,7 @@ function slowMessage(
 	return {
 		subject: `${name} answers quickly again`,
 		text: [
-			`${name} answers in time again since ${clock(incident.ended_at)} UTC, after ${lasted} slow (from ${started}).`,
+			`${name} answers in time again since ${ended}, after ${lasted} slow (from ${started}).`,
 			...footer,
 		].join("\n"),
 	};

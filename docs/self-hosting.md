@@ -129,11 +129,17 @@ twenty such entries.
 - Every entry is hidden. `"public": false` may be left out, and `"public": true` is refused.
 - An `id` can be used once across both lists.
 - Missing or empty, the secret changes nothing.
-- If it can't be read, or one entry is wrong, none of its services is checked. The public services are
+- If it can't be read at all (not JSON, or not a list), none of its services is checked. If one entry
+  is wrong, only that one is not checked; the others are. Either way the public services are
   checked, alerted on and shown as always, and then the scheduled run fails each minute with
-  `configError` in Workers Logs. The message gives the entry's place in the list, such as
-  `HIDDEN_SERVICES[2].url isn't a URL.`, and never a name or an address. No mail says so unless the
-  error watch covers this Worker, so look at the logs after you set the secret.
+  `configError` in Workers Logs, saying how many entries were left out. The message gives the entry's
+  place in the list, such as `HIDDEN_SERVICES[2].url isn't a URL.`, and never a name or an address.
+  No mail says so unless the error watch covers this Worker, so look at the logs after you set the
+  secret. While an entry is wrong, an incident of a service that is no longer set up is left open, as
+  that entry may be the service.
+- The secret outlives the code. Versions from before this one stop at one wrong entry, and versions
+  from before service bindings (#73) can't read an entry with a `binding`. Before you go back to
+  such a version, take its binding entries out of the secret, or no hidden service is checked.
 
 An entry with `"public": false` in `SERVICES` works the same way, for a file that only you can read.
 

@@ -181,6 +181,11 @@ export interface TickReport {
 	/** Why `HIDDEN_SERVICES` couldn't be read, when it couldn't: its services weren't checked. */
 	hiddenError?: string;
 	/**
+	 * Entries of `HIDDEN_SERVICES` that couldn't be read, by their place and never what they hold,
+	 * such as `HIDDEN_SERVICES[2].url isn't a URL.`: they weren't checked, the others were.
+	 */
+	hiddenEntryErrors?: string[];
+	/**
 	 * Entries whose `binding` isn't a service binding of this Worker, by their place, such as
 	 * `HIDDEN_SERVICES[2].binding`: they weren't checked, the others were.
 	 */
@@ -224,10 +229,19 @@ function withBindings(
  * Every service to check: `SERVICES` and the secret's. A secret that can't be read costs its own
  * services only, and says so, rather than stopping the checks of the others.
  */
-function checkedServices(env: MonitorEnv): { services: Service[]; hiddenError?: string } {
+function checkedServices(env: MonitorEnv): {
+	services: Service[];
+	hiddenError?: string;
+	hiddenEntryErrors?: string[];
+} {
 	const services = servicesOf(env.SERVICES);
+	const unread: string[] = [];
 	try {
-		return { services: [...services, ...hiddenServicesOf(env.HIDDEN_SERVICES, services)] };
+		const hidden = hiddenServicesOf(env.HIDDEN_SERVICES, services, unread);
+		return {
+			services: [...services, ...hidden],
+			...(unread.length === 0 ? {} : { hiddenEntryErrors: unread }),
+		};
 	} catch (error) {
 		if (!(error instanceof ConfigError)) throw error;
 		return { services, hiddenError: error.message };
@@ -250,10 +264,11 @@ export async function tick(
 	}: { send?: typeof fetch; retryAfter?: number; slowMs?: number; timeout?: number } = {},
 ): Promise<TickReport> {
 	const read = checkedServices(env);
-	const { hiddenError } = read;
+	const { hiddenError, hiddenEntryErrors } = read;
 	const { services, fetchers, bindingErrors } = withBindings(read.services, env);
 	const unread = {
 		...(hiddenError === undefined ? {} : { hiddenError }),
+		...(hiddenEntryErrors === undefined ? {} : { hiddenEntryErrors }),
 		...(bindingErrors.length === 0 ? {} : { bindingErrors }),
 	};
 	const at = Math.floor(scheduledTime / MINUTE) * MINUTE;
@@ -430,9 +445,9 @@ export async function tick(
 	// An outage or slow spell of a service that is no longer set up would stay open for good, so it
 	// ends here, with nothing newly filed. Whoever was mailed its start is told that it is no longer
 	// checked, and its issue gets that as its comment. One last checked over a day ago ends quietly:
-	// that is old news. Not while a list can't be read: its services are still set up. One whose
-	// binding is missing is set up too.
-	if (hiddenError === undefined) {
+	// that is old news. Not while a list or an entry of it can't be read: its services are still set
+	// up. One whose binding is missing is set up too.
+	if (hiddenError === undefined && hiddenEntryErrors === undefined) {
 		const configured = JSON.stringify(read.services.map((service) => service.id));
 		statements.push(
 			db

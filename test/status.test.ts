@@ -620,6 +620,18 @@ describe("a service that is no longer set up", () => {
 		await tick(without("[{"), now + 2 * MINUTE, { retryAfter: 0 });
 		expect(await incidents()).toMatchObject([{ ended_at: null }]);
 	});
+
+	it("is left open while an entry of the hidden list cannot be read: it may be that service", async () => {
+		const now = Date.now() - (Date.now() % MINUTE) - 10 * MINUTE;
+		await answer(TRACK, { status: 503 });
+		await runs(now, 2);
+		const unreadable = JSON.stringify([{ id: "track", name: "Track", binding: "TRACK", url: "x" }]);
+		const report = await tick(without(unreadable), now + 2 * MINUTE, { retryAfter: 0 });
+		expect(report.hiddenEntryErrors).toEqual([
+			"HIDDEN_SERVICES[0] names a url or a binding, not both.",
+		]);
+		expect(await incidents()).toMatchObject([{ ended_at: null }]);
+	});
 });
 
 describe("the slow line", () => {

@@ -179,9 +179,18 @@ export default {
 		// Last, when the public services are checked and their page is written: a run that fails is
 		// how a secret that can't be read gets noticed. The message quotes nothing from it.
 		if (checks.status === "fulfilled") {
-			const said = [checks.value.hiddenError, ...(checks.value.bindingErrors ?? [])].filter(
-				(message): message is string => message !== undefined,
-			);
+			const entries = checks.value.hiddenEntryErrors ?? [];
+			const said = [
+				checks.value.hiddenError,
+				// Counted, so the log says how many were left out; each is named by its place.
+				...(entries.length === 0
+					? []
+					: [
+							`HIDDEN_SERVICES: ${entries.length} entr${entries.length === 1 ? "y" : "ies"} can't be read and ${entries.length === 1 ? "wasn't" : "weren't"} checked; the others were.`,
+							...entries,
+						]),
+				...(checks.value.bindingErrors ?? []),
+			].filter((message): message is string => message !== undefined);
 			for (const configError of said) console.error(JSON.stringify({ configError }));
 			if (said.length > 0) throw new ConfigError(said.join(" "));
 		}

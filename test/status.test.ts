@@ -305,7 +305,7 @@ describe("the monitor", () => {
 		box.failing = true;
 		await answer(TRACK, { status: 500 });
 		await run(T0, box);
-		expect((await run(T0 + MINUTE, box)).alerts).toEqual({ sent: 0, failed: 1 });
+		expect((await run(T0 + MINUTE, box)).alerts).toMatchObject({ sent: 0, failed: 1 });
 
 		await control("/__reset");
 		await run(T0 + 2 * MINUTE);
@@ -2162,6 +2162,29 @@ describe("the page", () => {
 		}
 	});
 
+	it("lists an outage that began before the 30 days and ended in them, with its whole length", async () => {
+		const now = T0;
+		const day = 24 * 60 * MINUTE;
+		await env.DB.prepare(
+			"INSERT INTO incident (service, started_at, ended_at) VALUES ('site', ?1, ?2)",
+		)
+			.bind(now - 33 * day, now - 2 * day)
+			.run();
+		await clearStatusCache("status.test", now);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			expect(await (await page("/api/status")).json()).toMatchObject({
+				incidentTotal: 1,
+				incidents: [{ service: "site", startedAt: now - 33 * day, endedAt: now - 2 * day }],
+			});
+			const html = await (await page()).text();
+			expect(html).toContain("down for 31 d · 10 Oct 2026, 14:00–10 Nov 2026, 14:00 UTC");
+			expect(html).not.toContain("No incidents in the last 30 days.");
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
 	it("draws amber words in the darker amber, not the bright one of the bars and dots", async () => {
 		const html = await (await page()).text();
 		expect(html).toContain(".state.slow { color: var(--minor-text); }");
@@ -2709,9 +2732,36 @@ describe("branding", () => {
 			await worker.fetch(new Request("https://status.test/"), { ...env, ...settings })
 		).text();
 		expect(html).toContain("<title>Acme Status</title>");
-		expect(html).toContain('content="Is Acme up?"');
+		expect(html).toContain('<meta name="description" content="Is Acme up?">');
 		expect(html).toContain('href="https://acme.test/"');
 		expect(html).not.toContain("Gateweave");
+	});
+
+	it("gives a shared link its title, description and address, from settings", async () => {
+		const head = async (settings: object) => {
+			await clearStatusCache("status.test");
+			const response = await worker.fetch(new Request("https://status.test/"), {
+				...env,
+				...settings,
+			});
+			return [
+				...(await response.text()).matchAll(/<meta (?:property="og:|name="twitter:).*>/g),
+			].map(([tag]) => tag);
+		};
+		expect(
+			await head({
+				PAGE_NAME: 'Acme "Status"',
+				PAGE_DESCRIPTION: "Is Acme up?",
+				PAGE_URL: "https://status.acme.test",
+			}),
+		).toEqual([
+			'<meta property="og:type" content="website">',
+			'<meta property="og:title" content="Acme &quot;Status&quot;">',
+			'<meta property="og:description" content="Is Acme up?">',
+			'<meta property="og:url" content="https://status.acme.test/">',
+			'<meta name="twitter:card" content="summary">',
+		]);
+		expect((await head({})).join()).not.toContain("og:url");
 	});
 });
 
@@ -2804,10 +2854,10 @@ describe("an alert is claimed before it is sent", () => {
 		it(`tries once more after an unclear answer (${code ?? "none"}), then says so`, async () => {
 			const { box } = lossy(code);
 			await open(T0);
-			expect(await send(box, 1)).toEqual({ sent: 0, failed: 1 });
+			expect(await send(box, 1)).toMatchObject({ sent: 0, failed: 1 });
 			for (let minute = 2; minute <= takeover; minute++) await send(box, minute);
 			expect(box.sent).toHaveLength(1);
-			expect(await send(box, 1 + takeover)).toEqual({ sent: 0, failed: 1 });
+			expect(await send(box, 1 + takeover)).toMatchObject({ sent: 0, failed: 1 });
 			expect(box.sent).toHaveLength(2);
 			expect(await send(box, 1 + 2 * takeover)).toEqual({ sent: 0, failed: 0, unconfirmed: 1 });
 			expect(await send(box, 2 + 2 * takeover)).toEqual({ sent: 0, failed: 0 });

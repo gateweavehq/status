@@ -173,6 +173,10 @@ export function renderPage(data: StatusData, brand: Brand = brandOf({}), paused 
 ${paused ? "" : '<meta http-equiv="refresh" content="60">'}
 <title>${esc(brand.name)}</title>
 <meta name="description" content="${esc(brand.description)}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="${esc(brand.name)}">
+<meta property="og:description" content="${esc(brand.description)}">
+${brand.pageUrl ? `<meta property="og:url" content="${esc(brand.pageUrl)}">\n` : ""}<meta name="twitter:card" content="summary">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>${STYLE}</style>
 </head>

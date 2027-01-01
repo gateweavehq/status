@@ -5,7 +5,7 @@ import { DAY, dayOf, MINUTE } from "./time";
 
 /** Days the page draws. */
 export const DAYS = 90;
-/** Incidents the page lists go back this far, and open ones however far. */
+/** Incidents the page lists were open at some time in these days, however long ago they started. */
 export const INCIDENT_DAYS = 30;
 /** A service not checked for this long is shown as unknown: the checks themselves stopped. */
 export const STALE_MS = 5 * MINUTE;
@@ -83,7 +83,7 @@ export async function statusData(
 		env.DB.prepare(
 			`SELECT incident.*, COUNT(*) OVER () AS total_count FROM incident
 				WHERE service IN (SELECT value FROM json_each(?2))
-				AND (started_at >= ?1 OR ended_at IS NULL)
+				AND (started_at >= ?1 OR ended_at IS NULL OR ended_at > ?1)
 				ORDER BY (ended_at IS NULL) DESC, started_at DESC, id DESC LIMIT 20`,
 		).bind(now - INCIDENT_DAYS * DAY, serviceIds),
 		env.DB.prepare(

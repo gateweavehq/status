@@ -1,7 +1,8 @@
-import { endedByRemoval, type Incident } from "./alerts";
+import { ALERT_CLAIM_MS, endedByRemoval, type Incident, mailWanted } from "./alerts";
 import { brandOf } from "./brand";
 import { ConfigError, type Service } from "./config";
-import { clock, dayOf, duration, MINUTE } from "./time";
+import type { Unsent, UnsentAlert } from "./errors";
+import { clock, DAY, dayOf, duration, MINUTE } from "./time";
 
 /**
  * The settings for filing incidents as issues in Track. All of them are optional, and without
@@ -406,4 +407,100 @@ export async function fileIncidents(
 		else report.failed++;
 	}
 	return report;
+}
+
+/** The key under which `error_alert` keeps, for each UTC day, that unsent alerts were filed. */
+const UNSENT_KEY = "track:unsent-alerts";
+
+/** The issue about alerts of the error watch that could not be mailed: rows, counts and a code. */
+function unsentDescription(
+	code: string,
+	alerts: UnsentAlert[],
+	at: number,
+	product: string,
+): string {
+	return [
+		`At ${dayOf(at)} ${clock(at)} UTC the error watch found errors and could not mail its alert.`,
+		`Why: ${code}`,
+		"",
+		"Not mailed, by key and window_end in the table error_alert:",
+		...alerts.map(
+			({ key, windowEnd, errors, total }) =>
+				`- ${key}, ${windowEnd} (${dayOf(windowEnd)} ${clock(windowEnd)} UTC): ${errors} of ${total}`,
+		),
+		"",
+		"Each is tried again every 15 minutes for three days, then dropped. Others of this day are not listed here: look for rows whose sent_at is empty and whose retry_until is set.",
+		"",
+		`Filed by ${product}, at most once a day. Check the sender and its domain in Email Service, ALERT_FROM and ALERT_TO.`,
+	].join("\n");
+}
+
+/**
+ * Files one issue a day while alerts of the error watch can't be mailed. It starts only with an
+ * alert that this run queued, so older ones are never brought up. The day's row in `error_alert`
+ * is never queued for mail; it holds the issue's text, a claim while a run files it, and when it
+ * was filed. A filing that fails is tried again by the next run whose mail fails too, for three
+ * days. Nothing is filed where no mail is wanted or Track isn't set up. Never throws.
+ */
+export async function fileUnsentAlerts(
+	env: TrackEnv & { ALERT_TO?: string },
+	unsent: Unsent,
+	at: number,
+	send: typeof fetch = fetch,
+): Promise<"filed" | "failed" | "nothing"> {
+	try {
+		const settings = trackOf(env);
+		if (!settings || !mailWanted(env)) return "nothing";
+		const db = env.DB;
+		const today = Math.floor(at / DAY) * DAY;
+		const alerts = unsent.alerts.filter((alert) => alert.queuedNow);
+		if (alerts.length > 0) {
+			await db
+				.prepare(
+					`INSERT INTO error_alert (key, window_end, errors, total, text)
+						VALUES (?1, ?2, ?3, ?3, ?4) ON CONFLICT (key, window_end) DO NOTHING`,
+				)
+				.bind(
+					UNSENT_KEY,
+					today,
+					alerts.length,
+					unsentDescription(unsent.code, alerts, at, brandOf(env).name),
+				)
+				.run();
+		}
+		const day = await db
+			.prepare(
+				`UPDATE error_alert SET send_claim = ?2 WHERE key = ?1 AND sent_at IS NULL
+					AND window_end = (SELECT MAX(window_end) FROM error_alert WHERE key = ?1)
+					AND window_end >= ?3
+					AND (send_claim IS NULL OR CAST(send_claim AS INTEGER) <= ?4)
+					RETURNING window_end AS start, text`,
+			)
+			.bind(UNSENT_KEY, String(at), at - TRACK_RETRY_MS, at - ALERT_CLAIM_MS)
+			.first<{ start: number; text: string }>();
+		if (!day) return "nothing";
+		const title = `Error alerts could not be mailed on ${dayOf(day.start)}`;
+		// An earlier try may have made the issue and lost the answer.
+		if ((await findIssue(settings, send, settings.team, title)) === undefined) {
+			issueKeyOf(
+				await callTool(settings, send, "create_issue", {
+					workspace: settings.workspace,
+					team: settings.team,
+					title,
+					description: day.text,
+					priority: "high",
+					...(settings.labels.length > 0 && { labels: settings.labels }),
+				}),
+			);
+		}
+		await db
+			.prepare(
+				"UPDATE error_alert SET sent_at = ?3, send_claim = NULL WHERE key = ?1 AND window_end = ?2",
+			)
+			.bind(UNSENT_KEY, day.start, at)
+			.run();
+		return "filed";
+	} catch {
+		return "failed";
+	}
 }

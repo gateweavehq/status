@@ -1,4 +1,11 @@
-import { type AlertEnv, mailOf, sendAlerts, sendMail } from "./alerts";
+import {
+	type AlertEnv,
+	type AlertReport,
+	mailCodeOf,
+	mailOf,
+	sendAlerts,
+	sendMail,
+} from "./alerts";
 import { userAgentOf } from "./brand";
 import { type CheckResult, check, OPEN_REQUESTS, SLOW_MS, turns } from "./check";
 import { ConfigError, hiddenServicesOf, type Service, servicesOf } from "./config";
@@ -176,7 +183,7 @@ export interface TickReport {
 	skipped: boolean;
 	results: CheckResult[];
 	changes: Change[];
-	alerts: { sent: number; failed: number; unconfirmed?: number };
+	alerts: AlertReport;
 	track: TrackReport;
 	/** Why `HIDDEN_SERVICES` couldn't be read, when it couldn't: its services weren't checked. */
 	hiddenError?: string;
@@ -226,8 +233,8 @@ async function tellTrackGaveUp(
 			].join("\n\n"),
 		);
 		track.gaveUpTold = true;
-	} catch {
-		console.error(JSON.stringify({ trackGaveUpMail: "failed" }));
+	} catch (error) {
+		console.error(JSON.stringify({ trackGaveUpMail: "failed", code: mailCodeOf(error) }));
 	}
 }
 

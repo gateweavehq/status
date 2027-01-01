@@ -394,8 +394,15 @@ export async function tick(
 		statements.push(db.prepare("DELETE FROM check_result WHERE at < ?1").bind(at - KEEP_CHECKS_MS));
 	}
 	await db.batch(statements);
-	const alerts = await sendAlerts(env, services, at, results);
+	// Mail that cannot go (a wrong setting, say) still fails the run, but only after the incidents
+	// are filed: each of them is filed whether it can be mailed or not.
+	const mailed = await sendAlerts(env, services, at, results).then(
+		(alerts) => ({ alerts }),
+		(error: unknown) => ({ error }),
+	);
 	// After the alerts, so Track being slow or down never holds an email back.
 	const track = await fileIncidents(env, services, at, send);
+	if ("error" in mailed) throw mailed.error;
+	const { alerts } = mailed;
 	return { at, skipped: false, results, changes, alerts, track, ...unread };
 }

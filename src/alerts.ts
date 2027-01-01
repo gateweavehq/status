@@ -272,9 +272,11 @@ export async function sendAlerts(
 			.bind(id, at, phase, stale)
 			.first<Incident>();
 		if (!incident) continue;
+		// One that is not in the settings now may have been a hidden one: its mail has no page link.
 		const service = services.find((s) => s.id === incident.service) ?? {
 			name: incident.service,
 			url: "",
+			public: false,
 		};
 		const { subject, text } = messageFor(
 			incident,

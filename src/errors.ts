@@ -1,4 +1,4 @@
-import { ALERT_CLAIM_MS, ALERT_RETRY_MS } from "./alerts";
+import { ALERT_CLAIM_MS, ALERT_RETRY_MS, mailCodeOf } from "./alerts";
 import { brandOf } from "./brand";
 import { ConfigError } from "./config";
 import { clock, HOUR, MINUTE } from "./time";
@@ -752,6 +752,25 @@ interface QueuedAlert {
 	queue_order: number;
 	subject: string | null;
 	text: string;
+	errors: number;
+	total: number;
+	retry_until: number;
+}
+
+/** An alert that could not be mailed: its row in `error_alert`, and its counts. */
+export interface UnsentAlert {
+	key: string;
+	windowEnd: number;
+	errors: number;
+	total: number;
+	/** Whether this run queued it, so that one from an earlier run is not taken for a new one. */
+	queuedNow: boolean;
+}
+
+export interface Unsent {
+	/** Why the mail failed (`mailCodeOf`). */
+	code: string;
+	alerts: UnsentAlert[];
 }
 
 /** Ends the claim of a send that took over one not heard of. */
@@ -799,7 +818,7 @@ async function deliverAlerts(
 	at: number,
 	brandName: string,
 	alert: (subject: string, text: string) => Promise<void>,
-): Promise<{ sent: string[]; failed: number }> {
+): Promise<{ sent: string[]; unsent?: Unsent }> {
 	const claim = `${at}:${crypto.randomUUID()}`;
 	const { results: due } = await db
 		.prepare(
@@ -813,13 +832,14 @@ async function deliverAlerts(
 						AND (queued.window_end < candidate.window_end
 							OR CAST(queued.send_claim AS INTEGER) > ?3)
 				)
-				RETURNING key, window_end, rowid AS queue_order, subject, text`,
+				RETURNING key, window_end, rowid AS queue_order, subject, text,
+					errors, total, retry_until`,
 		)
 		.bind(claim, at, at - ALERT_CLAIM_MS, AGAIN)
 		.all<QueuedAlert>();
 	due.sort((a, b) => a.window_end - b.window_end || a.queue_order - b.queue_order);
 	const first = due[0];
-	if (!first) return { sent: [], failed: 0 };
+	if (!first) return { sent: [] };
 	const subject =
 		due.length === 1
 			? (first.subject ??
@@ -839,12 +859,25 @@ async function deliverAlerts(
 	].join("\n");
 	try {
 		await alert(subject, text);
-	} catch {
+	} catch (error) {
 		await db
 			.prepare("UPDATE error_alert SET send_claim = NULL WHERE send_claim IN (?1, ?1 || ?2)")
 			.bind(claim, AGAIN)
 			.run();
-		return { sent: [], failed: due.length };
+		return {
+			sent: [],
+			unsent: {
+				code: mailCodeOf(error),
+				alerts: due.map((row) => ({
+					key: row.key,
+					windowEnd: row.window_end,
+					errors: row.errors,
+					total: row.total,
+					// Set when a finding is queued (`recordFinding`), and never moved.
+					queuedNow: row.retry_until === at + ALERT_RETRY_MS,
+				})),
+			},
+		};
 	}
 	await db
 		.prepare(
@@ -853,7 +886,7 @@ async function deliverAlerts(
 		)
 		.bind(claim, at, AGAIN)
 		.run();
-	return { sent: due.map((finding) => finding.key), failed: 0 };
+	return { sent: due.map((finding) => finding.key) };
 }
 
 export interface WatchEnv {
@@ -875,6 +908,8 @@ export interface WatchReport {
 	unconfirmed?: number;
 	/** How many alerts could not be sent in this run and wait for the next, when there are any. */
 	failed?: number;
+	/** Those alerts and why their mail failed. */
+	unsent?: Unsent;
 	/** How many alerts were given up because their time to be sent ran out, when there are any. */
 	gaveUp?: number;
 }
@@ -953,13 +988,13 @@ export async function watchErrors(
 		statements.push(db.prepare("DELETE FROM error_alert WHERE window_end < ?1").bind(at - KEEP_MS));
 	}
 	await db.batch(statements);
-	const { sent: alerted, failed } = await deliverAlerts(db, at, brand.name, alert);
+	const { sent: alerted, unsent } = await deliverAlerts(db, at, brand.name, alert);
 	return {
 		ran: true,
 		findings,
 		alerted,
 		...(unconfirmed ? { unconfirmed } : {}),
-		...(failed ? { failed } : {}),
+		...(unsent ? { failed: unsent.alerts.length, unsent } : {}),
 		...(gaveUp ? { gaveUp } : {}),
 	};
 }

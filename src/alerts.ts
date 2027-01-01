@@ -63,16 +63,31 @@ export function mailOf(env: AlertEnv): Mail | undefined {
 	return { from: name ? { name, email } : email, to };
 }
 
+/** Whether someone is to be mailed, whether or not the other settings let it happen. */
+export function mailWanted(env: Pick<AlertEnv, "ALERT_TO">): boolean {
+	return Boolean(env.ALERT_TO?.replaceAll(",", "").trim());
+}
+
 /** Whether someone is to be mailed and no sender is set. */
 function senderMissing(env: AlertEnv): boolean {
-	return Boolean(env.ALERT_TO?.replaceAll(",", "").trim()) && !env.ALERT_FROM?.trim();
+	return mailWanted(env) && !env.ALERT_FROM?.trim();
+}
+
+/**
+ * Why a send failed, as a fixed word for logs and issues: Email Service's own `E_` code,
+ * `settings` for a setting of ours, or `no-code`. Never the error's text, which may hold an address.
+ */
+export function mailCodeOf(error: unknown): string {
+	if (error instanceof ConfigError) return "settings";
+	const code = (error as { code?: unknown } | null)?.code;
+	return typeof code === "string" && /^E_[A-Z0-9_]{1,60}$/.test(code) ? code : "no-code";
 }
 
 /** Sends one message to ALERT_TO. Throws when nowhere is set up or Email Service refuses it. */
 export async function sendMail(env: AlertEnv, subject: string, text: string): Promise<void> {
 	const mail = mailOf(env);
 	if (!mail || !env.EMAIL) {
-		throw new Error(senderMissing(env) ? "ALERT_FROM is not set." : "ALERT_TO names nobody.");
+		throw new ConfigError(senderMissing(env) ? "ALERT_FROM is not set." : "ALERT_TO names nobody.");
 	}
 	await env.EMAIL.send({ from: mail.from, to: mail.to, subject, text });
 }
@@ -287,6 +302,14 @@ function refused(error: unknown): boolean {
 	return typeof code === "string" && code.startsWith("E_") && code !== "E_INTERNAL_SERVER_ERROR";
 }
 
+export interface AlertReport {
+	sent: number;
+	failed: number;
+	unconfirmed?: number;
+	/** The incidents whose mail failed in this run, by their row's id, and why, when there are any. */
+	notSent?: { incident: number; code: string }[];
+}
+
 /**
  * Sends what is due about recent incidents and notes it, so each goes once. A run claims an alert
  * before it sends it. One that Email Service refuses is free again and tried on the next check, for
@@ -299,7 +322,7 @@ export async function sendAlerts(
 	services: Service[],
 	at: number,
 	results: Pick<CheckResult, "service" | "lateJobs">[] = [],
-): Promise<{ sent: number; failed: number; unconfirmed?: number }> {
+): Promise<AlertReport> {
 	const mail = mailOf(env);
 	if (!mail || !env.EMAIL) {
 		// Once a run. What is owed stays owed, and goes once the sender is set, for up to three days.
@@ -327,6 +350,7 @@ export async function sendAlerts(
 	const brand = brandOf(env);
 	let sent = 0;
 	let failed = 0;
+	const notSent: { incident: number; code: string }[] = [];
 	// Several that ended untold, say because ALERT_TO was not set, go as one mail and not as one each.
 	const missed = due.results.filter((row) => row.phase && row.untold);
 	const groups =
@@ -375,6 +399,8 @@ export async function sendAlerts(
 			await env.EMAIL.send({ from: mail.from, to: mail.to, subject, text });
 		} catch (error) {
 			failed++;
+			const code = mailCodeOf(error);
+			notSent.push(...claimed.map(({ id }) => ({ incident: id, code })));
 			if (refused(error)) {
 				await env.DB.batch(
 					claimed.map(({ id }) =>
@@ -401,7 +427,12 @@ export async function sendAlerts(
 		);
 	}
 	const unconfirmed = given.results.length;
-	return { sent, failed, ...(unconfirmed ? { unconfirmed } : {}) };
+	return {
+		sent,
+		failed,
+		...(unconfirmed ? { unconfirmed } : {}),
+		...(notSent.length > 0 ? { notSent } : {}),
+	};
 }
 
 /** Where a service is checked, for staff: its address, or its binding and path. */

@@ -7,7 +7,7 @@ import { FAVICON } from "./page";
 import { lastCheckAt, STALE_MS } from "./status";
 import { cachedStatus, PAGE_HEADERS, statusCacheHost, writeStatusCache } from "./status-cache";
 import { DAY, duration, MINUTE } from "./time";
-import { trackOf } from "./track";
+import { fileUnsentAlerts, trackOf } from "./track";
 
 /** The pause lasts until the person resumes; nothing else is kept in it. */
 const PAUSE_COOKIE = "refresh=off";
@@ -182,7 +182,12 @@ export default {
 			}
 			for (const change of checks.value.changes) console.log(JSON.stringify({ change }));
 			if (checks.value.alerts.failed > 0) {
-				console.error(JSON.stringify({ alertsFailed: checks.value.alerts.failed }));
+				console.error(
+					JSON.stringify({
+						alertsFailed: checks.value.alerts.failed,
+						notSent: checks.value.alerts.notSent,
+					}),
+				);
 			}
 			if (checks.value.alerts.unconfirmed) {
 				console.error(JSON.stringify({ alertsUnconfirmed: checks.value.alerts.unconfirmed }));
@@ -209,8 +214,20 @@ export default {
 			if (watch.value.unconfirmed) {
 				console.error(JSON.stringify({ errorAlertsUnconfirmed: watch.value.unconfirmed }));
 			}
-			if (watch.value.failed) {
-				console.error(JSON.stringify({ errorAlertsFailed: watch.value.failed }));
+			const { unsent } = watch.value;
+			if (unsent) {
+				console.error(
+					JSON.stringify({
+						errorAlertsFailed: unsent.alerts.length,
+						code: unsent.code,
+						notSent: unsent.alerts.map(({ key, windowEnd }) => ({ key, windowEnd })),
+					}),
+				);
+				// An incident has its own issue. What the error watch finds is told by mail only, so
+				// where mail fails, Track is the other way.
+				const told = await fileUnsentAlerts(env, unsent, at);
+				if (told === "filed") console.log(JSON.stringify({ errorAlertsInTrack: told }));
+				if (told === "failed") console.error(JSON.stringify({ errorAlertsInTrack: told }));
 			}
 			if (watch.value.gaveUp) {
 				console.error(JSON.stringify({ errorAlertsGivenUp: watch.value.gaveUp }));

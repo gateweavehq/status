@@ -46,6 +46,7 @@ which runs this code.
   and a spike that crosses the threshold only in combination each have their own six-hour quiet
   time. It needs `ERROR_WATCH` and the secret `ANALYTICS_TOKEN`: a token with Account Analytics Read on the
   account and Analytics Read on the zone. If the analytics can't be read, that is emailed too.
+  When such an email can't go and Track is set up, one issue a day says so.
 - **Track issues** are the record of an incident. When one opens, the Worker files an issue in
   your Track workspace, and when it ends it adds one comment with the end time and the
   length. It never changes the issue's status: a person closes it with the cause. An outage is
@@ -64,7 +65,7 @@ which runs this code.
   ended early. Manual incidents alert as incidents do; maintenance
   windows do not, and neither is filed in Track.
 - **The page** shows each service's state, the last 90 days, and up to 20 incidents for configured
-  services from the last 30 days or still open. It notes when more qualify. It loads nothing else
+  services that were open at some time in the last 30 days. It notes when more qualify. It loads nothing else
   and reloads every minute unless you pause auto-refresh; a cookie keeps the pause until you resume.
   Days with a failed check are also listed in words under a service's bars. `/api/status` has the same data as JSON,
   with `incidentTotal` giving the number that qualify before the display cap.

@@ -55,7 +55,8 @@ entry. A service that isn't public is refused like an unknown one.
 A run claims an alert with a conditional update before sending it, and records when it went, so one
 is sent once. A refused send frees the claim and is retried on later minutes for up to three days.
 Two or more incidents that ended with nothing sent about them go as one summary. The error watch logs
-how many of its alerts could not be sent, and how many it gave up after three days.
+how many of its alerts could not be sent, and how many it gave up after three days. A failed mail is
+logged with its rows and a fixed word for why: Email Service's `E_` code, `settings` or `no-code`.
 A claim left by a lost answer or a cut-off run is taken over once after ten minutes; then it is
 logged as unconfirmed. The page still shows incidents without email settings.
 
@@ -66,6 +67,11 @@ uses TRK. The template's top level sets no Track workspace, so nothing is filed.
 an incident marker and stays open when the incident ends. Status adds one end comment; a person
 closes the issue with the cause. Filing runs after email and catches its own failures. It retries
 with a growing wait for up to three days and stores its progress on the incident row.
+
+What the error watch finds has no incident, so when a new alert of it can't be mailed, `src/track.ts`
+files one issue for that UTC day, with the code and the alerts' rows. It needs the Track settings and
+`ALERT_TO`. Alerts that were already waiting start no issue. The day's mark is a row of
+`error_alert` with the key `track:unsent-alerts`, which is never mailed.
 
 Every 15 minutes, `src/errors.ts` also asks Cloudflare analytics about 5xx answers on configured
 hosts and failures of configured Workers and their Durable Objects. It checks a 15-minute window
@@ -108,7 +114,7 @@ No checked service's response body is stored.
 
 `src/status.ts` starts from the public services (`publicServicesOf`) and its queries name only those,
 so no other service's rows are read for an answer. It reads D1 for current states, the last 90 UTC
-days of counts, and up to 20 incidents for configured services from the last 30 days or still open. Open incidents come first; the query
+days of counts, and up to 20 incidents for configured services that were open at some time in the last 30 days. Open incidents come first; the query
 also counts all eligible incidents as `incidentTotal` before the cap. A service with no check in
 five minutes is `unknown`. `src/page.ts` renders the HTML on the server. It loads no outside script,
 font or image and reloads every minute.

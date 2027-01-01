@@ -5,8 +5,16 @@ Notable changes to Gateweave Status, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- When a new alert of the error watch can't be mailed, one Track issue for that day says so, with Email
+  Service's code and the alerts' rows. It needs `ALERT_TO` and the Track settings. The logs name the
+  code and the rows of every mail that failed.
+- A shared link to the page shows its name and description (`og:` and `twitter:` tags, text only).
+
 ### Fixed
 
+- An outage that began more than 30 days ago and ended within them is listed, with its whole length.
 - A service taken out of the settings, or given a new `id`, no longer leaves its outage or slow
   incident open. The next run ends it with no mail and files nothing.
 - A maintenance window can be taken back before it starts, or ended while it runs, with

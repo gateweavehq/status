@@ -252,6 +252,10 @@ Leave `ERROR_WATCH` out to turn the watch off.
 A mail of the error watch whose run is cut off is sent once more after ten minutes. If that says
 nothing either, Workers Logs gets `errorAlertsUnconfirmed`, and you should check the mailbox.
 
+A mail that can't go is logged as `errorAlertsFailed` with Email Service's code, such as
+`E_SENDER_NOT_VERIFIED`, and tried again every 15 minutes for three days. With `ALERT_TO` and the
+Track settings set, the first new one of a day also files one issue with the code and the alerts' rows.
+
 If `ERROR_WATCH` is set and the ids are in neither the setting nor the two secrets, the setting is
 invalid, and the Worker reads it on every run, before it looks at the quarter hour. So the scheduled
 run then fails **every minute**, not every 15 minutes, and the error watch does not run. The service
@@ -303,7 +307,7 @@ longer checked, and if it has a Track issue, that issue gets a comment saying so
 checked more than a day earlier ends without either.
 
 An alert mail is claimed before it is sent. One that Email Service refuses is tried again on the next
-check. One whose answer is lost is tried once more after ten minutes; if that says nothing either,
+check, and logged as `alertsFailed` with its code. One whose answer is lost is tried once more after ten minutes; if that says nothing either,
 Workers Logs gets `alertsUnconfirmed`, and you should check the mailbox.
 
 A manual entry is for a public service only (see

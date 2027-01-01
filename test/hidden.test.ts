@@ -198,6 +198,26 @@ describe("the secret HIDDEN_SERVICES", () => {
 		expect(report).not.toHaveProperty("hiddenError");
 	});
 
+	it("checks the entries it can read when another can't be, and names that one by its place", async () => {
+		// A secret outlives the code: after a revert, an entry written for a later version must cost
+		// only itself (WEB-366).
+		const later = { id: "later-jobs", name: "Later jobs", binding: "LATER", url: HIDDEN_URL };
+		const unread: string[] = [];
+		expect(hiddenServicesOf(JSON.stringify([later, HIDDEN]), known, unread)).toEqual([
+			{ ...HIDDEN, expect: 200 },
+		]);
+		expect(unread).toEqual(["HIDDEN_SERVICES[0] names a url or a binding, not both."]);
+
+		const [report] = await runs(
+			envWith([SITE], undefined, { HIDDEN_SERVICES: JSON.stringify([later, HIDDEN]) }),
+			T0,
+			1,
+		);
+		expect(report?.results.map((r) => r.service)).toEqual(["site", "nightly-jobs"]);
+		expect(report?.hiddenEntryErrors).toEqual(unread);
+		expect(report).not.toHaveProperty("hiddenError");
+	});
+
 	it("joins the checks and alerts, beside a hidden service in SERVICES", async () => {
 		const box = mailbox();
 		await late();
@@ -260,9 +280,12 @@ describe("the secret HIDDEN_SERVICES", () => {
 						expect(said.toLowerCase(), why).not.toContain(trace);
 					}
 				}
-				expect(await rows("SELECT DISTINCT service FROM check_result")).toEqual([
-					{ service: "site" },
-				]);
+				// An entry that can't be read costs only itself: the one before it is checked when it is
+				// due, which these real minutes may or may not be.
+				const checked = await rows("SELECT DISTINCT service FROM check_result ORDER BY service");
+				expect(
+					checked.filter((row) => !(why.startsWith("[1]") && row.service === "nightly-jobs")),
+				).toEqual([{ service: "site" }]);
 				expect(box.sent.map((m) => m.subject)).toEqual(["Website is down"]);
 				const copy = await caches.default.match(
 					new Request(`https://status.test/__status-cache/page/${at / MINUTE}`),

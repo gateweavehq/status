@@ -82,8 +82,12 @@ export function servicesOf(setting: unknown): Service[] {
  * Reads the secret `HIDDEN_SERVICES`: entries as in `SERVICES`, as JSON text, none of them public
  * whatever they say. Missing or empty, it is no services. `known` are those of `SERVICES`, whose ids
  * it can't use again. Its errors are logged, so they give an entry's place and never what it holds.
+ *
+ * With `unread`, an entry that can't be read costs only itself: it is named there and the others
+ * are checked; without, it throws. A secret outlives the code, so an entry written for a later version, after a revert,
+ * must not stop the rest (WEB-366). Text that isn't a JSON list still throws.
  */
-export function hiddenServicesOf(setting: unknown, known: Service[]): Service[] {
+export function hiddenServicesOf(setting: unknown, known: Service[], unread?: string[]): Service[] {
 	// `trim` also drops the byte order mark that some editors begin a file with.
 	const text = typeof setting === "string" ? setting.trim() : setting;
 	if (text === undefined || text === null || text === "") return [];
@@ -96,18 +100,22 @@ export function hiddenServicesOf(setting: unknown, known: Service[]): Service[] 
 		}
 	}
 	if (!Array.isArray(value)) throw new ConfigError("HIDDEN_SERVICES isn't a list of services.");
-	return entriesOf(value, "HIDDEN_SERVICES", new Set(known.map((service) => service.id)));
+	return entriesOf(value, "HIDDEN_SERVICES", new Set(known.map((service) => service.id)), unread);
 }
 
-/** Reads a list's entries. With `taken`, the ids already in use, it is the list of hidden ones. */
+/**
+ * Reads a list's entries. With `taken`, the ids already in use, it is the list of hidden ones. With
+ * `unread`, an entry that can't be read is left out and its error added there; without, it throws.
+ */
 function entriesOf(
 	list: unknown[],
 	setting: "SERVICES" | "HIDDEN_SERVICES",
 	taken?: ReadonlySet<string>,
+	unread?: string[],
 ): Service[] {
 	const secret = taken !== undefined;
 	const seen = new Set(taken);
-	return list.map((item, index): Service => {
+	const entry = (item: unknown, index: number): Service => {
 		const where = `${setting}[${index}]`;
 		if (typeof item !== "object" || item === null)
 			throw new ConfigError(`${where} isn't an object.`);
@@ -192,5 +200,15 @@ function entriesOf(
 			...(everyMinutes === undefined ? {} : { everyMinutes }),
 			...(downAfter === undefined ? {} : { downAfter }),
 		};
+	};
+	if (unread === undefined) return list.map(entry);
+	return list.flatMap((item, index) => {
+		try {
+			return [entry(item, index)];
+		} catch (error) {
+			if (!(error instanceof ConfigError)) throw error;
+			unread.push(error.message);
+			return [];
+		}
 	});
 }

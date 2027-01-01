@@ -1609,7 +1609,65 @@ describe("the page", () => {
 
 		const paused = await (await page("/?refresh=off")).text();
 		expect(paused).not.toContain('http-equiv="refresh"');
-		expect(paused).toContain('<a class="refresh-control" href="/">Resume auto-refresh</a>');
+		expect(paused).toContain(
+			'<a class="refresh-control" href="/?refresh=on">Resume auto-refresh</a>',
+		);
+	});
+
+	it("remembers the pause until the person resumes", async () => {
+		const pressed = await page("/?refresh=off");
+		const kept = pressed.headers.get("set-cookie") ?? "";
+		expect(kept).toContain("refresh=off; Max-Age=31536000; Path=/");
+		expect(pressed.headers.get("cache-control")).toBe("private, no-cache");
+
+		const again = await worker.fetch(
+			new Request("https://status.test/", { headers: { cookie: "a=1; refresh=off" } }),
+			env,
+		);
+		expect(await again.text()).not.toContain('http-equiv="refresh"');
+		expect(again.headers.get("vary")).toBe("cookie");
+		expect(again.headers.get("set-cookie")).toBeNull();
+
+		const resumed = await worker.fetch(
+			new Request("https://status.test/?refresh=on", { headers: { cookie: "refresh=off" } }),
+			env,
+		);
+		expect(await resumed.text()).toContain('http-equiv="refresh"');
+		expect(resumed.headers.get("set-cookie")).toContain("refresh=; Max-Age=0");
+	});
+
+	it("gives the pause link a target of 24 pixels", async () => {
+		expect(await (await page()).text()).toMatch(/\.refresh-control \{[^}]*min-height: 24px/);
+	});
+
+	it("lists the days with a failed check in words, and only those", () => {
+		const day = (failures: number) => ({ day: "", checks: 1440, failures });
+		const render = (days: ReturnType<typeof day>[]) =>
+			renderPage({
+				now: T0,
+				status: "up",
+				services: [
+					{
+						id: "track",
+						name: "Track",
+						status: "up",
+						since: T0,
+						checkedAt: T0,
+						ms: 100,
+						uptime: 0.99,
+						days,
+					},
+				],
+				incidents: [],
+				incidentTotal: 0,
+			});
+		const html = render([day(6), day(0), day(2)]);
+		expect(html).toContain("<summary>Days with failed checks: 2</summary>");
+		expect(html.match(/<li>[^<]*checks failed[^<]*<\/li>/g)).toEqual([
+			"<li>10 Nov 2026: 6 of 1,440 checks failed (major)</li>",
+			"<li>12 Nov 2026: 2 of 1,440 checks failed</li>",
+		]);
+		expect(render([day(0)])).not.toContain("<details");
 	});
 
 	it("keeps page variants separate and normalizes unrelated queries", async () => {

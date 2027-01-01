@@ -75,12 +75,33 @@ function dayTitle(day: DayCount | null, date: string): string {
 	return `${date}: ${count(day.failures)} of ${count(day.checks)} checks failed`;
 }
 
-function serviceCard(service: ServiceStatus, now: number): string {
-	const bars = service.days
-		.map((day, i) => {
-			const date = when(now - (service.days.length - 1 - i) * 86_400_000);
-			return `<span class="bar ${dayClass(day)}" title="${esc(dayTitle(day, date))}"></span>`;
+/**
+ * The days with a failed check in words, for whoever cannot hover over a bar or tell its colours
+ * apart. A person opens it; days that passed are not listed.
+ */
+function faults(days: { day: DayCount | null; date: string }[]): string {
+	const bad = days.filter(({ day }) => day && day.failures > 0);
+	if (bad.length === 0) return "";
+	const lines = bad
+		.map(({ day, date }) => {
+			const grave = dayClass(day) === "major" ? " (major)" : "";
+			return `<li>${esc(dayTitle(day, date))}${grave}</li>`;
 		})
+		.join("");
+	return `
+	<details class="faults"><summary>Days with failed checks: ${bad.length}</summary><ul>${lines}</ul></details>`;
+}
+
+function serviceCard(service: ServiceStatus, now: number): string {
+	const days = service.days.map((day, i) => ({
+		day,
+		date: when(now - (service.days.length - 1 - i) * 86_400_000),
+	}));
+	const bars = days
+		.map(
+			({ day, date }) =>
+				`<span class="bar ${dayClass(day)}" title="${esc(dayTitle(day, date))}"></span>`,
+		)
 		.join("");
 	const uptime =
 		service.uptime === null ? "No checks yet" : `${percent(service.uptime)} of checks passed`;
@@ -93,7 +114,7 @@ function serviceCard(service: ServiceStatus, now: number): string {
 	return `<article class="service">
 	<div class="row"><h2>${esc(service.name)}</h2><span class="state ${service.status}"><span class="dot"></span>${LABEL[service.status]}${esc(since)}</span></div>
 	<div class="bars" role="img" aria-label="${esc(`${service.name}, the last ${service.days.length} days: ${uptime}`)}">${bars}</div>
-	<div class="legend"><span>${service.days.length} days ago</span><span>${esc(uptime)}</span><span>Today</span></div>
+	<div class="legend"><span>${service.days.length} days ago</span><span>${esc(uptime)}</span><span>Today</span></div>${faults(days)}
 </article>`;
 }
 
@@ -157,7 +178,7 @@ ${paused ? "" : '<meta http-equiv="refresh" content="60">'}
 </head>
 <body>
 <main>
-<header>${brand.homeUrl ? `<a class="brand" href="${esc(brand.homeUrl)}">${FAVICON}<span>${esc(brand.name)}</span></a>` : `<span class="brand">${FAVICON}<span>${esc(brand.name)}</span></span>`}<a class="refresh-control" href="${paused ? "/" : "/?refresh=off"}">${paused ? "Resume auto-refresh" : "Pause auto-refresh"}</a></header>
+<header>${brand.homeUrl ? `<a class="brand" href="${esc(brand.homeUrl)}">${FAVICON}<span>${esc(brand.name)}</span></a>` : `<span class="brand">${FAVICON}<span>${esc(brand.name)}</span></span>`}<a class="refresh-control" href="${paused ? "/?refresh=on" : "/?refresh=off"}">${paused ? "Resume auto-refresh" : "Pause auto-refresh"}</a></header>
 <section class="banner ${data.status}" role="status"><span class="dot"></span><div><h1>${esc(headline(data))}</h1><p>${checked === undefined ? "Not checked yet" : `Checked at ${clock(checked)} UTC, ${when(checked)}`}</p></div></section>
 <section class="services">${data.services.map((s) => serviceCard(s, data.now)).join("\n")}</section>
 <section><h2 class="heading">Incidents</h2>${incidentNotice}${incidents}</section>
@@ -215,7 +236,7 @@ a { color: inherit; }
 header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
 .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; text-decoration: none; }
 .brand svg { width: 26px; height: 26px; }
-.refresh-control { font-size: 13px; }
+.refresh-control { display: inline-flex; align-items: center; min-height: 24px; font-size: 13px; }
 h1, h2 { margin: 0; }
 .banner {
 	display: flex; align-items: center; gap: 14px;
@@ -244,6 +265,9 @@ h1, h2 { margin: 0; }
 .bar.minor { background: var(--minor); }
 .bar.major { background: var(--major); }
 .legend { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted-foreground); }
+.faults { margin-top: 4px; font-size: 12px; color: var(--muted-foreground); }
+.faults summary { padding: 3px 0; cursor: pointer; }
+.faults ul { margin: 4px 0 0; padding-left: 18px; }
 .heading { font-size: 15px; font-weight: 600; margin-bottom: 12px; }
 .incidents { list-style: none; margin: 0; padding: 0; }
 .incidents li { padding: 12px 0; border-top: 1px solid var(--border); }

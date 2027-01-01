@@ -287,6 +287,13 @@ The answer carries the entry's `id`. End an open incident with `{"action":"end",
 same headers. A manual incident's end time must be at or before the current time. If the incident
 has already ended, the endpoint returns HTTP 409.
 
+The same call works on a maintenance window. One that has not started is removed from the page and
+from the history; a running one ends at `endedAt`, or now. Repeating the original post with its
+`requestId` after a removal would write the window again.
+
+When you take a service out of the settings, or change its `id`, the next run ends its open outage
+or slow incident without an alert and files nothing for it.
+
 An alert mail is claimed before it is sent. One that Email Service refuses is tried again on the next
 check. One whose answer is lost is tried once more after ten minutes; if that says nothing either,
 Workers Logs gets `alertsUnconfirmed`, and you should check the mailbox.

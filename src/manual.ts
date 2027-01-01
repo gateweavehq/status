@@ -85,20 +85,30 @@ export async function postManual(request: Request, env: ManualEnv): Promise<Resp
 		if (id <= 0 || endedAt === undefined)
 			return json("Give the incident id and a valid end time.", 400);
 		if (endedAt > now) return json("An incident does not end in the future.", 400);
+		// A maintenance window that has not started is taken back whole: there is nothing to end.
+		const removed = await env.DB.prepare(
+			"DELETE FROM incident WHERE id = ?1 AND kind = 'maintenance' AND started_at > ?2 RETURNING id",
+		)
+			.bind(id, now)
+			.first();
+		if (removed) return json("Removed.", 200, { id, removed: true });
 		const ended = await env.DB.prepare(
-			`UPDATE incident SET ended_at = ?2 WHERE id = ?1 AND kind = 'manual'
-				AND ended_at IS NULL AND started_at < ?2 RETURNING ended_at`,
+			`UPDATE incident SET ended_at = ?2 WHERE id = ?1 AND started_at < ?2
+				AND ((kind = 'manual' AND ended_at IS NULL) OR (kind = 'maintenance' AND ended_at > ?2))
+				RETURNING ended_at`,
 		)
 			.bind(id, endedAt)
 			.first<{ ended_at: number }>();
 		if (ended) return json("Ended.", 200, { id, endedAt: ended.ended_at });
 		const entry = await env.DB.prepare(
-			"SELECT ended_at FROM incident WHERE id = ?1 AND kind = 'manual'",
+			"SELECT kind, ended_at FROM incident WHERE id = ?1 AND kind IN ('manual', 'maintenance')",
 		)
 			.bind(id)
-			.first<{ ended_at: number | null }>();
-		if (!entry) return json("No manual incident has that id.", 404);
-		if (entry.ended_at !== null) return json("That manual incident has already ended.", 409);
+			.first<{ kind: string; ended_at: number | null }>();
+		if (!entry) return json("No manual incident or maintenance window has that id.", 404);
+		if (entry.ended_at !== null && entry.ended_at <= endedAt) {
+			return json("That entry has already ended.", 409);
+		}
 		return json("endedAt is after the entry's start.", 400);
 	}
 	if (input.action !== undefined && input.action !== "post") {

@@ -3,6 +3,15 @@
 Notable changes to Gateweave Status, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- A service taken out of the settings, or given a new `id`, no longer leaves its outage or slow
+  incident open. The next run ends it with no mail and files nothing.
+- A maintenance window can be taken back before it starts, or ended while it runs, with
+  `{"action":"end"}`.
+
 ## [0.2.1] - 2026-12-31
 
 ### Fixed

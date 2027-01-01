@@ -390,6 +390,31 @@ export async function tick(
 		}
 		if (turn) changes.push({ service: result.service, ...turn });
 	}
+	// An outage or slow spell of a service that is no longer set up would stay open for good, so it
+	// ends here, with no mail and nothing filed. Not while a list can't be read: its services are
+	// still set up. One whose binding is missing is set up too.
+	if (hiddenError === undefined) {
+		const configured = JSON.stringify(read.services.map((service) => service.id));
+		statements.push(
+			db
+				.prepare(
+					`UPDATE incident SET ended_at = ?1, alerted_at = COALESCE(alerted_at, ?1),
+						resolved_alerted_at = COALESCE(resolved_alerted_at, ?1),
+						track_gave_up_at = COALESCE(track_gave_up_at, ?1)
+						WHERE kind IN ('down', 'slow') AND ended_at IS NULL
+						AND service NOT IN (SELECT value FROM json_each(?2))`,
+				)
+				.bind(at, configured),
+			// Put back later, it starts as up: a failure then opens a new outage.
+			db
+				.prepare(
+					`UPDATE service_state SET status = 'up', since = ?1, failures = 0, failing_since = NULL
+						WHERE (status = 'down' OR failures > 0)
+						AND service NOT IN (SELECT value FROM json_each(?2))`,
+				)
+				.bind(at, configured),
+		);
+	}
 	if (at % HOUR === 0) {
 		statements.push(db.prepare("DELETE FROM check_result WHERE at < ?1").bind(at - KEEP_CHECKS_MS));
 	}

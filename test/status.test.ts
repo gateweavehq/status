@@ -491,6 +491,47 @@ describe("many services at once", () => {
 	);
 });
 
+describe("a service that is no longer set up", () => {
+	const without = (hidden?: string): MonitorEnv => {
+		const services = servicesOf(env.SERVICES).filter((service) => service.id !== "track");
+		return {
+			...env,
+			SERVICES: services,
+			...(hidden === undefined ? {} : { HIDDEN_SERVICES: hidden }),
+		} as MonitorEnv;
+	};
+	const incidents = () =>
+		rows("SELECT ended_at, resolved_alerted_at, track_gave_up_at FROM incident");
+
+	it("has its open outage ended quietly, and starts as up when it is put back", async () => {
+		const box = mailbox();
+		const now = Date.now() - (Date.now() % MINUTE) - 10 * MINUTE;
+		await answer(TRACK, { status: 503 });
+		await runs(now, 2, box);
+		const mails = box.sent.length;
+
+		const later = now + 2 * MINUTE;
+		await tick({ ...without(), EMAIL: box.binding, ALERT_TO: "owner@example.com" }, later, {
+			retryAfter: 0,
+		});
+		expect(await incidents()).toEqual([
+			{ ended_at: later, resolved_alerted_at: later, track_gave_up_at: later },
+		]);
+		expect(box.sent).toHaveLength(mails);
+
+		await runs(later + MINUTE, 2, box);
+		expect(await incidents()).toHaveLength(2);
+	});
+
+	it("is left open while a list of services cannot be read", async () => {
+		const now = Date.now() - (Date.now() % MINUTE) - 10 * MINUTE;
+		await answer(TRACK, { status: 503 });
+		await runs(now, 2);
+		await tick(without("[{"), now + 2 * MINUTE, { retryAfter: 0 });
+		expect(await incidents()).toMatchObject([{ ended_at: null }]);
+	});
+});
+
 describe("the slow line", () => {
 	/** `count` passing checks a minute apart, each taking `ms`, newest first as `tick` reads them. */
 	const answers = (count: number, ms: number) =>
@@ -2201,6 +2242,31 @@ describe("manual entries", () => {
 		const { id } = await posted.json<{ id: number }>();
 		expect((await signed({ action: "end", id, endedAt: future })).status).toBe(400);
 		expect(await rows("SELECT ended_at FROM incident")).toEqual([{ ended_at: null }]);
+	});
+
+	it("takes back a window that has not started, and ends a running one", async () => {
+		const now = Date.now();
+		const window = async (startedAt: number) => {
+			const posted = await signed({
+				kind: "maintenance",
+				service: "track",
+				text: "Upgrade.",
+				startedAt,
+				endedAt: now + 3_600_000,
+			});
+			return (await posted.json<{ id: number }>()).id;
+		};
+		const planned = await window(now + 600_000);
+		const running = await window(now - 600_000);
+
+		expect((await signed({ action: "end", id: planned })).status).toBe(200);
+		expect((await signed({ action: "end", id: planned })).status).toBe(404);
+		expect((await signed({ action: "end", id: running })).status).toBe(200);
+		expect((await signed({ action: "end", id: running })).status).toBe(409);
+		const left = await rows("SELECT id, ended_at FROM incident");
+		expect(left).toHaveLength(1);
+		expect(left[0]).toMatchObject({ id: running });
+		expect(left[0]?.["ended_at"]).toBeLessThanOrEqual(Date.now());
 	});
 
 	it("posts a maintenance window without changing the service's health", async () => {

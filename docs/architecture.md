@@ -39,10 +39,12 @@ than seven days.
 Two failed checks in a row take a service down, or as many as its `downAfter` says. The outage
 starts at the first failed check; the first passing check closes it. Five passing but slow checks in
 a row, each taking more than three seconds, open a separate slow incident from the first slow check.
-Three quick checks close it. An outage ends a slow incident, and the outage's alert takes over.
+Three quick checks close it. An outage ends a slow incident, and the outage's alert takes over. An outage or slow incident of a
+service that is no longer in the settings is ended by the next run, with no mail and no Track entry.
 
 `src/manual.ts` is the signed `POST /api/manual` endpoint for entries a person writes: a manual
-incident, open until a second call ends it, or a maintenance window with a start and an end. A manual
+incident, open until a second call ends it, or a maintenance window with a start and an end. The same
+call removes a window that has not started, or ends a running one early. A manual
 incident makes its service down on the page however the checks answer; maintenance never does. A post
 with a `requestId` is kept once: a unique index holds the id, and a repeat answers with the first
 entry. A service that isn't public is refused like an unknown one.

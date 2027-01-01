@@ -58,7 +58,8 @@ which runs this code.
   on, incidents from the last three days are filed too, ended ones included. Older ones are not.
 - **Manual entries** are posted to the signed `/api/manual` endpoint with the `MANUAL_KEY` secret:
   a manual incident makes its service down until it is ended, and a maintenance window is shown for
-  its planned time without changing the health. Manual incidents alert as incidents do; maintenance
+  its planned time without changing the health. A window can be taken back before it starts, or
+  ended early. Manual incidents alert as incidents do; maintenance
   windows do not, and neither is filed in Track.
 - **The page** shows each service's state, the last 90 days, and up to 20 incidents for configured
   services from the last 30 days or still open. It notes when more qualify. It loads nothing else

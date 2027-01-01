@@ -151,6 +151,44 @@ export interface TickReport {
 	track: TrackReport;
 	/** Why `HIDDEN_SERVICES` couldn't be read, when it couldn't: its services weren't checked. */
 	hiddenError?: string;
+	/**
+	 * Entries whose `binding` isn't a service binding of this Worker, by their place, such as
+	 * `HIDDEN_SERVICES[2].binding`: they weren't checked, the others were.
+	 */
+	bindingErrors?: string[];
+}
+
+/** A service binding as far as a check uses it. */
+interface Fetcher {
+	fetch: typeof fetch;
+}
+
+const isFetcher = (value: unknown): value is Fetcher =>
+	typeof value === "object" &&
+	value !== null &&
+	typeof (value as { fetch?: unknown }).fetch === "function";
+
+/**
+ * Finds each service's binding in `env`. One that isn't there, or isn't a service binding, costs
+ * its own service only, and is said by the entry's place, never its name.
+ */
+function withBindings(
+	services: Service[],
+	env: MonitorEnv,
+): { services: Service[]; fetchers: Map<string, Fetcher>; bindingErrors: string[] } {
+	const fetchers = new Map<string, Fetcher>();
+	const bindingErrors: string[] = [];
+	const reachable = services.filter((service) => {
+		if (service.binding === undefined) return true;
+		const bound = (env as unknown as Record<string, unknown>)[service.binding];
+		if (isFetcher(bound)) {
+			fetchers.set(service.id, bound);
+			return true;
+		}
+		bindingErrors.push(`${service.entry}.binding isn't a service binding of this Worker.`);
+		return false;
+	});
+	return { services: reachable, fetchers, bindingErrors };
 }
 
 /**
@@ -181,8 +219,13 @@ export async function tick(
 		slowMs = SLOW_MS,
 	}: { send?: typeof fetch; retryAfter?: number; slowMs?: number } = {},
 ): Promise<TickReport> {
-	const { services, hiddenError } = checkedServices(env);
-	const unread = hiddenError === undefined ? {} : { hiddenError };
+	const read = checkedServices(env);
+	const { hiddenError } = read;
+	const { services, fetchers, bindingErrors } = withBindings(read.services, env);
+	const unread = {
+		...(hiddenError === undefined ? {} : { hiddenError }),
+		...(bindingErrors.length === 0 ? {} : { bindingErrors }),
+	};
 	const at = Math.floor(scheduledTime / MINUTE) * MINUTE;
 	const done = await env.DB.prepare("SELECT 1 FROM check_result WHERE at = ?1 LIMIT 1")
 		.bind(at)
@@ -202,9 +245,15 @@ export async function tick(
 	const userAgent = userAgentOf(env);
 	const due = dueServices(services, at);
 	const results = await Promise.all(
-		due.map((service) =>
-			check(service, send, { userAgent, ...(retryAfter === undefined ? {} : { retryAfter }) }),
-		),
+		due.map((service) => {
+			// Over its binding: the same request, the same rules for up, time limit and failures.
+			const bound = fetchers.get(service.id);
+			const by: typeof fetch = bound ? (input, init) => bound.fetch(input, init) : send;
+			return check(service, by, {
+				userAgent,
+				...(retryAfter === undefined ? {} : { retryAfter }),
+			});
+		}),
 	);
 	const db = env.DB;
 	const [stateRows, recentRows, slowRows] = await db.batch<unknown>([

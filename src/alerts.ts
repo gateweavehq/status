@@ -73,7 +73,7 @@ export interface AlertMessage {
 /** What to say about an incident: that it started, that it ended, or both at once. */
 export function messageFor(
 	incident: Incident,
-	service: Pick<Service, "name" | "url" | "public" | "everyMinutes">,
+	service: Pick<Service, "name" | "url" | "binding" | "public" | "everyMinutes">,
 	pageUrl: string | undefined,
 	product: string = DEFAULT_NAME,
 	lateJobs: string[] = [],
@@ -97,7 +97,7 @@ export function messageFor(
 				`${name} has failed every check since ${started}.`,
 				`The last one: ${incident.error ?? "it failed"}`,
 				...(lateJobs.length > 0 ? [`Late or failed jobs: ${lateJobs.join(", ")}`] : []),
-				`Checked: ${service.url}`,
+				`Checked: ${checkedAt(service)}`,
 				...footer,
 			].join("\n"),
 		};
@@ -144,10 +144,11 @@ function manualMessage(
 
 function slowMessage(
 	incident: Incident,
-	{ name, url }: Pick<Service, "name" | "url">,
+	service: Pick<Service, "name" | "url" | "binding">,
 	started: string,
 	footer: string[],
 ): AlertMessage {
+	const { name } = service;
 	const line = `${SLOW_MS / 1000} s`;
 	if (incident.ended_at === null) {
 		return {
@@ -155,7 +156,7 @@ function slowMessage(
 			text: [
 				`${name} has taken more than ${line} to answer every check since ${started}. It still answers.`,
 				`When it turned slow: ${incident.error ?? "it was slow"}`,
-				`Checked: ${url}`,
+				`Checked: ${checkedAt(service)}`,
 				...footer,
 			].join("\n"),
 		};
@@ -283,4 +284,11 @@ export async function sendAlerts(
 	}
 	const unconfirmed = given.results.length;
 	return { sent, failed, ...(unconfirmed ? { unconfirmed } : {}) };
+}
+
+/** Where a service is checked, for staff: its address, or its binding and path. */
+function checkedAt(service: Pick<Service, "url" | "binding">): string {
+	return service.binding === undefined
+		? service.url
+		: `${new URL(service.url).pathname} over the service binding ${service.binding}`;
 }

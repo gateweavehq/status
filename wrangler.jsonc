@@ -110,6 +110,11 @@
 				}
 			],
 			"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["status@gateweave.com"] }],
+			// Gateweave Backup has no public address: HIDDEN_SERVICES checks its jobs over this binding,
+			// to the entrypoint that answers GET /health/jobs (docs/self-hosting.md).
+			"services": [
+				{ "binding": "BACKUP_JOBS", "service": "gateweave-backup", "entrypoint": "JobHealth" }
+			],
 			"vars": {
 				"PAGE_NAME": "Gateweave Status",
 				"PAGE_DESCRIPTION": "Whether Gateweave's services are working, checked every minute, and their last 90 days.",

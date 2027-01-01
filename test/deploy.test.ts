@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CLOUD_SECRETS, missingSecrets, OPTIONAL_CLOUD_SECRETS } from "../scripts/secrets.mjs";
+import {
+	CLOUD_SECRETS,
+	missingSecrets,
+	OPTIONAL_CLOUD_SECRETS,
+	WITHOUT_OPTIONAL,
+} from "../scripts/secrets.mjs";
 import { type BrandEnv, brandOf, userAgentOf } from "../src/brand";
 import { servicesOf } from "../src/config";
 import { errorWatchOf } from "../src/errors";
@@ -103,11 +108,11 @@ describe("the cloud deploy's secrets preflight", () => {
 	const list = (...names: string[]) =>
 		JSON.stringify(names.map((name) => ({ name, type: "secret_text" })));
 
-	it("needs the two secrets the error watch reads its ids from", () => {
-		expect(CLOUD_SECRETS).toEqual(["ERROR_WATCH_ACCOUNT", "ERROR_WATCH_ZONE"]);
+	it("needs the error watch's two ids, and ALERT_TO, without which an outage reaches nobody", () => {
+		expect(CLOUD_SECRETS).toEqual(["ALERT_TO", "ERROR_WATCH_ACCOUNT", "ERROR_WATCH_ZONE"]);
 	});
 
-	it("passes when both are listed, among others", () => {
+	it("passes when all three are listed, among others", () => {
 		expect(
 			missingSecrets(list("ALERT_TO", "ERROR_WATCH_ACCOUNT", "ERROR_WATCH_ZONE", "TRACK_KEY")),
 		).toEqual([]);
@@ -118,21 +123,29 @@ describe("the cloud deploy's secrets preflight", () => {
 			"ERROR_WATCH_ACCOUNT",
 			"ERROR_WATCH_ZONE",
 		]);
-		expect(missingSecrets(list("ERROR_WATCH_ACCOUNT"))).toEqual(["ERROR_WATCH_ZONE"]);
+		expect(missingSecrets(list("ERROR_WATCH_ACCOUNT", "ERROR_WATCH_ZONE"))).toEqual(["ALERT_TO"]);
+		expect(missingSecrets(list("ERROR_WATCH_ACCOUNT"))).toEqual(["ALERT_TO", "ERROR_WATCH_ZONE"]);
 		expect(missingSecrets("[]")).toEqual(CLOUD_SECRETS);
 	});
 
-	it("knows HIDDEN_SERVICES as optional: its absence is said, and stops nothing", () => {
+	it("knows HIDDEN_SERVICES, TRACK_KEY and ANALYTICS_TOKEN as optional: their absence is said, with what goes missing, and stops nothing", () => {
 		const without = list(...CLOUD_SECRETS);
 		expect(missingSecrets(without)).toEqual([]);
-		expect(missingSecrets(without, OPTIONAL_CLOUD_SECRETS)).toEqual(["HIDDEN_SERVICES"]);
+		expect(missingSecrets(without, OPTIONAL_CLOUD_SECRETS)).toEqual([
+			"HIDDEN_SERVICES",
+			"TRACK_KEY",
+			"ANALYTICS_TOKEN",
+		]);
+		for (const name of OPTIONAL_CLOUD_SECRETS) {
+			expect(WITHOUT_OPTIONAL[name as keyof typeof WITHOUT_OPTIONAL], name).toBeTruthy();
+		}
 		expect(
-			missingSecrets(list(...CLOUD_SECRETS, "HIDDEN_SERVICES"), OPTIONAL_CLOUD_SECRETS),
+			missingSecrets(list(...CLOUD_SECRETS, ...OPTIONAL_CLOUD_SECRETS), OPTIONAL_CLOUD_SECRETS),
 		).toEqual([]);
 	});
 
 	it("reads a list that has log lines around it", () => {
-		const output = ` ⛅️ wrangler 4.158.0\n${list("ERROR_WATCH_ACCOUNT", "ERROR_WATCH_ZONE")}\n`;
+		const output = ` ⛅️ wrangler 4.158.0\n${list("ALERT_TO", "ERROR_WATCH_ACCOUNT", "ERROR_WATCH_ZONE")}\n`;
 		expect(missingSecrets(output)).toEqual([]);
 	});
 

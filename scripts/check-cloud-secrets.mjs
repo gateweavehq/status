@@ -3,7 +3,12 @@
 // prints only the names that are missing. Nothing is changed in Cloudflare.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { CLOUD_SECRETS, missingSecrets, OPTIONAL_CLOUD_SECRETS } from "./secrets.mjs";
+import {
+	CLOUD_SECRETS,
+	missingSecrets,
+	OPTIONAL_CLOUD_SECRETS,
+	WITHOUT_OPTIONAL,
+} from "./secrets.mjs";
 
 const wrangler = join(import.meta.dirname, "..", "node_modules", "wrangler", "bin", "wrangler.js");
 const run = spawnSync(
@@ -30,12 +35,12 @@ try {
 if (missing.length > 0) {
 	console.error(`The Worker lacks the secret(s) ${missing.join(", ")}, so nothing was deployed.`);
 	console.error(
-		"Without them every scheduled run fails (the checks and alerts still run). Set them:",
+		"Without the error watch's ids every scheduled run fails; without ALERT_TO an outage reaches nobody. Set them:",
 	);
-	for (const name of CLOUD_SECRETS) console.error(`  npx wrangler secret put ${name} --env cloud`);
+	for (const name of missing) console.error(`  npx wrangler secret put ${name} --env cloud`);
 	process.exit(1);
 }
-console.log("The Worker has the secrets the error watch needs.");
+console.log("The Worker has the secrets the error watch and the alerts need.");
 for (const name of missingSecrets(run.stdout, OPTIONAL_CLOUD_SECRETS)) {
-	console.log(`The optional secret ${name} is not set.`);
+	console.log(`The optional secret ${name} is not set: ${WITHOUT_OPTIONAL[name]}.`);
 }

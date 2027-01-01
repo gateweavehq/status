@@ -396,12 +396,16 @@ with Wrangler logged in to that account (or `CLOUDFLARE_API_TOKEN` set). `bun ru
 schema. It updates the live Worker `gateweave-status` in place. Never run plain `bun run deploy` for it: that deploys the template.
 
 `bun run check:cloud-secrets` runs first and refuses to go on, changing nothing, unless the Worker
-has both secrets. It reads only the secrets' names (`wrangler secret list --env cloud`), never a
-value. It also says when the optional `HIDDEN_SERVICES` is not set, and goes on. Without the two the scheduled run would fail every minute, because `ERROR_WATCH` no longer
-carries the ids; the checks and alerts would still run. Set them once, before the first deploy of
-this version:
+has `ERROR_WATCH_ACCOUNT`, `ERROR_WATCH_ZONE` and `ALERT_TO`: without `ALERT_TO` an outage reaches
+nobody and no run says so. It reads only the secrets' names (`wrangler secret list --env cloud`),
+never a value. It also says, and goes on, when the optional `HIDDEN_SERVICES`, `TRACK_KEY` or
+`ANALYTICS_TOKEN` is not set, with what goes missing: hidden services, filing in Track, the error
+watch. Without the error watch's two ids the scheduled run would fail every minute, because
+`ERROR_WATCH` no longer carries them; the checks and alerts would still run. Set what is missing
+once, before the first deploy of this version:
 
 ```sh
 bun run wrangler secret put ERROR_WATCH_ACCOUNT --env cloud
 bun run wrangler secret put ERROR_WATCH_ZONE --env cloud
+bun run wrangler secret put ALERT_TO --env cloud
 ```

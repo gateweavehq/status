@@ -444,6 +444,24 @@ describe("filing an incident in Track", () => {
 		expect(track.calls).toEqual([]);
 	});
 
+	it("tells by mail, once, of an incident it gave up filing, so that it is not lost in a log", async () => {
+		const track = fakeTrack();
+		track.failing = 503;
+		const box = mailbox();
+		await addIncident("down", T0);
+		const at = T0 + TRACK_RETRY_MS + 5 * MINUTE;
+		const first = await run(at, track, box);
+		expect(first.track).toMatchObject({ gaveUp: 1, gaveUpTold: true });
+		const told = () =>
+			(box.sent as { subject: string; text?: string }[]).filter((mail) =>
+				mail.subject.includes("could not be filed in Track"),
+			);
+		expect(told().map((mail) => mail.subject)).toEqual(["An incident could not be filed in Track"]);
+		expect(told()[0]?.text).toContain("not in Track");
+		await run(at + MINUTE, track, box);
+		expect(told()).toHaveLength(1);
+	});
+
 	it("leaves incidents from before it existed alone", async () => {
 		// The migration marks them, so turning it on doesn't file old outages.
 		const row = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE name = 'incident'").first();

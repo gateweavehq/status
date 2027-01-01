@@ -46,6 +46,10 @@ export interface TrackReport {
 	noted: number;
 	failed: number;
 	gaveUp: number;
+	/** The incidents given up on in this run, to be told of another way than Track. */
+	gaveUpOf?: { service: string; startedAt: number }[];
+	/** Whether those were told by mail. */
+	gaveUpTold?: boolean;
 	/** Issues Track no longer has under their key: the key is forgotten. */
 	gone: number;
 	/** True when the settings are only part there, or wrong. Nothing is filed then. */
@@ -308,11 +312,13 @@ export async function fileIncidents(
 		const old = await db
 			.prepare(
 				`UPDATE incident SET track_gave_up_at = ?1 WHERE track_gave_up_at IS NULL
-					AND COALESCE(ended_at, started_at) < ?3 AND ${owed}`,
+					AND COALESCE(ended_at, started_at) < ?3 AND ${owed}
+					RETURNING service, started_at AS startedAt`,
 			)
 			.bind(at, SLOW_FILE_AFTER_MS, at - TRACK_RETRY_MS)
-			.run();
-		report.gaveUp = old.meta.changes;
+			.all<{ service: string; startedAt: number }>();
+		report.gaveUp = old.results.length;
+		if (old.results.length > 0) report.gaveUpOf = old.results;
 		const due = await db
 			.prepare(
 				`SELECT * FROM incident WHERE track_gave_up_at IS NULL AND ${owed}

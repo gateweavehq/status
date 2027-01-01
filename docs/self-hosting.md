@@ -292,7 +292,9 @@ from the history; a running one ends at `endedAt`, or now. Repeating the origina
 `requestId` after a removal would write the window again.
 
 When you take a service out of the settings, or change its `id`, the next run ends its open outage
-or slow incident without an alert and files nothing for it.
+or slow incident and files nothing new for it. If its start was mailed, one more mail says it is no
+longer checked, and if it has a Track issue, that issue gets a comment saying so. A service last
+checked more than a day earlier ends without either.
 
 An alert mail is claimed before it is sent. One that Email Service refuses is tried again on the next
 check. One whose answer is lost is tried once more after ten minutes; if that says nothing either,

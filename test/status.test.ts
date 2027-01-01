@@ -404,6 +404,46 @@ describe("the monitor", () => {
 		expect(await rows("SELECT checks FROM daily")).toEqual([{ checks: 1 }, { checks: 1 }]);
 	});
 
+	it("counts a minute once, and opens one outage, when two runs of it overlap", async () => {
+		const box = mailbox();
+		await run(T0, box);
+		await answer(TRACK, { status: 503 });
+		await run(T0 + MINUTE, box);
+		// Both look before either keeps anything, as two runs do when one takes over a minute.
+		const [first, second] = await Promise.all([
+			run(T0 + 2 * MINUTE, box),
+			run(T0 + 2 * MINUTE + 30_000, box),
+		]);
+		expect([first.skipped, second.skipped].sort()).toEqual([false, true]);
+		expect(await rows("SELECT service, checks FROM daily ORDER BY service")).toEqual([
+			{ service: "site", checks: 3 },
+			{ service: "track", checks: 3 },
+		]);
+		expect(await rows("SELECT service, kind FROM incident WHERE ended_at IS NULL")).toEqual([
+			{ service: "track", kind: "down" },
+		]);
+		expect(box.sent.map((m) => m.subject)).toEqual(["Track is down"]);
+	});
+
+	it("opens no second outage or slow spell beside one still open", async () => {
+		await run(T0);
+		await env.DB.batch([
+			env.DB.prepare(
+				"INSERT INTO incident (service, started_at, error) VALUES ('track', ?1, 'Left open')",
+			).bind(T0 - MINUTE),
+			env.DB.prepare(
+				"INSERT INTO incident (service, started_at, error, kind) VALUES ('track', ?1, 'Left open', 'slow')",
+			).bind(T0 - MINUTE),
+		]);
+		await answer(TRACK, { status: 503 });
+		await runs(T0 + MINUTE, 2);
+		expect(
+			await rows(
+				"SELECT kind, error FROM incident WHERE service = 'track' AND ended_at IS NULL ORDER BY kind",
+			),
+		).toEqual([{ kind: "down", error: "Left open" }]);
+	});
+
 	it("clears checks older than a week on the hour, and keeps the days", async () => {
 		const old = T0 - 8 * 24 * 60 * MINUTE;
 		await run(old);

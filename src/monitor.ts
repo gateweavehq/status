@@ -250,20 +250,19 @@ export async function tick(
 		...(bindingErrors.length === 0 ? {} : { bindingErrors }),
 	};
 	const at = Math.floor(scheduledTime / MINUTE) * MINUTE;
+	const skipped: TickReport = {
+		at,
+		skipped: true,
+		results: [],
+		changes: [],
+		alerts: { sent: 0, failed: 0 },
+		track: NO_TRACK,
+		...unread,
+	};
 	const done = await env.DB.prepare("SELECT 1 FROM check_result WHERE at = ?1 LIMIT 1")
 		.bind(at)
 		.first();
-	if (done) {
-		return {
-			at,
-			skipped: true,
-			results: [],
-			changes: [],
-			alerts: { sent: 0, failed: 0 },
-			track: NO_TRACK,
-			...unread,
-		};
-	}
+	if (done) return skipped;
 
 	const userAgent = userAgentOf(env);
 	const due = dueServices(services, at);
@@ -329,11 +328,12 @@ export async function tick(
 			downAfterOf.get(result.service),
 			recentOf.get(result.service)?.[0],
 		);
+		// The check goes in with no ON CONFLICT: a run of a minute another run already kept fails
+		// there, and nothing of its batch is written, so the day doesn't count its checks twice.
 		statements.push(
 			db
 				.prepare(
-					`INSERT INTO check_result (service, at, ok, status, ms, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-						ON CONFLICT DO NOTHING`,
+					"INSERT INTO check_result (service, at, ok, status, ms, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
 				)
 				.bind(result.service, at, result.ok ? 1 : 0, result.status, result.ms, result.error),
 			db
@@ -363,7 +363,12 @@ export async function tick(
 		if (change?.to === "down") {
 			statements.push(
 				db
-					.prepare("INSERT INTO incident (service, started_at, error) VALUES (?1, ?2, ?3)")
+					// One open outage a service: never a second beside it.
+					.prepare(
+						`INSERT INTO incident (service, started_at, error) SELECT ?1, ?2, ?3
+							WHERE NOT EXISTS (SELECT 1 FROM incident
+								WHERE service = ?1 AND kind = 'down' AND ended_at IS NULL)`,
+					)
 					.bind(result.service, change.at, result.error),
 			);
 		} else if (change?.to === "up") {
@@ -398,7 +403,9 @@ export async function tick(
 			statements.push(
 				db
 					.prepare(
-						"INSERT INTO incident (service, started_at, error, kind) VALUES (?1, ?2, ?3, 'slow')",
+						`INSERT INTO incident (service, started_at, error, kind) SELECT ?1, ?2, ?3, 'slow'
+							WHERE NOT EXISTS (SELECT 1 FROM incident
+								WHERE service = ?1 AND kind = 'slow' AND ended_at IS NULL)`,
 					)
 					.bind(result.service, turn.at, slowAnswer(result.ms)),
 			);
@@ -447,7 +454,14 @@ export async function tick(
 	if (at % HOUR === 0) {
 		statements.push(db.prepare("DELETE FROM check_result WHERE at < ?1").bind(at - KEEP_CHECKS_MS));
 	}
-	await db.batch(statements);
+	try {
+		await db.batch(statements);
+	} catch (error) {
+		// Another run of this minute came between the look above and this batch, and kept it first:
+		// this one is skipped, all of it, as if it had seen that in time.
+		if (String(error).includes("UNIQUE constraint failed: check_result")) return skipped;
+		throw error;
+	}
 	// Mail that cannot go (a wrong setting, say) still fails the run, but only after the incidents
 	// are filed: each of them is filed whether it can be mailed or not.
 	const mailed = await sendAlerts(env, services, at, results).then(

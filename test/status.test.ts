@@ -1877,6 +1877,12 @@ describe("the page", () => {
 		expect(html).toMatch(/<strong>Track<\/strong> slow since /);
 	});
 
+	it("says nothing was checked yet on a page no check has reached", async () => {
+		const html = await (await page()).text();
+		expect(html).toContain("<h1>Not checked yet</h1>");
+		expect(html).not.toContain("The checks have stopped");
+	});
+
 	it("says the checks stopped when none ran for five minutes", async () => {
 		await run(Date.now() - 10 * MINUTE);
 		const data = await statusData(env, Date.now());

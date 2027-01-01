@@ -76,7 +76,9 @@ Agents SDK's MCP servers, such as Growth's, make one for every request they answ
 fails while reading counts among its own invocations. A Worker's execution errors and response
 stream disconnects use separate keys. If neither crosses the
 threshold on its own but their total does, a mixed finding uses its own key. Each key that alerted
-stays quiet for six hours. Existing alerts keep their history, and a split category may alert once
+stays quiet for six hours. A mail cut off in the middle is sent once more after ten minutes, then
+logged as unconfirmed. An answer without the account or the zone is a failed read, not a quiet
+window. Existing alerts keep their history, and a split category may alert once
 during the transition even if a recent combined alert went out.
 
 ## What D1 stores

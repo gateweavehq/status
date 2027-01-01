@@ -140,6 +140,9 @@ export default {
 					alerted: watch.value.alerted,
 				}),
 			);
+			if (watch.value.unconfirmed) {
+				console.error(JSON.stringify({ errorAlertsUnconfirmed: watch.value.unconfirmed }));
+			}
 		}
 		const failed = [checks, watch].find((result) => result.status === "rejected");
 		if (failed?.status === "rejected") throw failed.reason;

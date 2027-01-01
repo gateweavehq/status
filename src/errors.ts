@@ -1,4 +1,4 @@
-import { ALERT_RETRY_MS } from "./alerts";
+import { ALERT_CLAIM_MS, ALERT_RETRY_MS } from "./alerts";
 import { brandOf } from "./brand";
 import { ConfigError } from "./config";
 import { clock, HOUR, MINUTE } from "./time";
@@ -435,6 +435,11 @@ async function readBucketPage(
 	const viewer = answer.data?.viewer;
 	const account = watch.scripts.length ? viewer?.accounts?.[0] : undefined;
 	const zone = watch.hosts.length ? viewer?.zones?.[0] : undefined;
+	// A quiet service has an account and a zone with empty lists. Without them nothing was read,
+	// which must not pass for no errors.
+	if ((watch.scripts.length > 0 && !account) || (watch.hosts.length > 0 && !zone)) {
+		throw new WatchError("The analytics API answered without the account or the zone.", true);
+	}
 	if (
 		[
 			account?.workersInvocationsAdaptive,
@@ -749,8 +754,28 @@ interface QueuedAlert {
 	text: string;
 }
 
+/** Ends the claim of a send that took over one not heard of. */
+const AGAIN = ":again";
+
 /**
- * Reserve the oldest unsent alert for each key before making the external call.
+ * Gives up alerts whose second try wasn't heard of either, and says how many, so that they neither
+ * repeat nor hold back their key's next alert.
+ */
+async function giveUpUnheard(db: D1Database, at: number): Promise<number> {
+	const { results } = await db
+		.prepare(
+			`UPDATE error_alert SET retry_until = NULL, send_claim = NULL
+				WHERE send_claim LIKE '%' || ?1 AND CAST(send_claim AS INTEGER) <= ?2 RETURNING key`,
+		)
+		.bind(AGAIN, at - ALERT_CLAIM_MS)
+		.all();
+	return results.length;
+}
+
+/**
+ * Reserve the oldest unsent alert for each key before making the external call. A claim starts with
+ * its time, and one left by a run that was cut off is taken over once after `ALERT_CLAIM_MS`. A
+ * claim from before they carried a time reads as an old one.
  * Legacy HTTP findings lack visitor scope and remain in history without delivery.
  */
 async function deliverAlerts(
@@ -759,19 +784,22 @@ async function deliverAlerts(
 	brandName: string,
 	alert: (subject: string, text: string) => Promise<void>,
 ): Promise<string[]> {
-	const claim = crypto.randomUUID();
+	const claim = `${at}:${crypto.randomUUID()}`;
 	const { results: due } = await db
 		.prepare(
-			`UPDATE error_alert AS candidate SET send_claim = ?1
-				WHERE retry_until > ?2 AND send_claim IS NULL AND candidate.key NOT LIKE 'http:%'
+			`UPDATE error_alert AS candidate
+				SET send_claim = CASE WHEN send_claim IS NULL THEN ?1 ELSE ?1 || ?4 END
+				WHERE retry_until > ?2 AND (send_claim IS NULL OR CAST(send_claim AS INTEGER) <= ?3)
+					AND candidate.key NOT LIKE 'http:%'
 					AND NOT EXISTS (
 					SELECT 1 FROM error_alert AS queued WHERE queued.key = candidate.key
 						AND queued.retry_until > ?2
-						AND (queued.window_end < candidate.window_end OR queued.send_claim IS NOT NULL)
+						AND (queued.window_end < candidate.window_end
+							OR CAST(queued.send_claim AS INTEGER) > ?3)
 				)
 				RETURNING key, window_end, rowid AS queue_order, subject, text`,
 		)
-		.bind(claim, at)
+		.bind(claim, at, at - ALERT_CLAIM_MS, AGAIN)
 		.all<QueuedAlert>();
 	due.sort((a, b) => a.window_end - b.window_end || a.queue_order - b.queue_order);
 	const first = due[0];
@@ -797,16 +825,17 @@ async function deliverAlerts(
 		await alert(subject, text);
 	} catch {
 		await db
-			.prepare("UPDATE error_alert SET send_claim = NULL WHERE send_claim = ?1")
-			.bind(claim)
+			.prepare("UPDATE error_alert SET send_claim = NULL WHERE send_claim IN (?1, ?1 || ?2)")
+			.bind(claim, AGAIN)
 			.run();
 		return [];
 	}
 	await db
 		.prepare(
-			"UPDATE error_alert SET sent_at = ?2, retry_until = NULL, send_claim = NULL WHERE send_claim = ?1",
+			`UPDATE error_alert SET sent_at = ?2, retry_until = NULL, send_claim = NULL
+				WHERE send_claim IN (?1, ?1 || ?3)`,
 		)
-		.bind(claim, at)
+		.bind(claim, at, AGAIN)
 		.run();
 	return due.map((finding) => finding.key);
 }
@@ -826,6 +855,8 @@ export interface WatchReport {
 	findings: Finding[];
 	/** The keys sent now, including any queued findings from older windows. */
 	alerted: string[];
+	/** How many alerts were given up because neither try was heard of, when there are any. */
+	unconfirmed?: number;
 }
 
 function watchFailure(windowEnd: number, text: string): Finding {
@@ -878,6 +909,8 @@ export async function watchErrors(
 		if (!(error instanceof WatchError)) throw error;
 		findings = [watchFailure(end, `The error watch couldn't run: ${error.message}`)];
 	}
+	// Before the findings are recorded, so that one of this run can already queue.
+	const unconfirmed = await giveUpUnheard(db, at);
 	const statements = findings.map((finding) => recordFinding(db, finding, at));
 	for (const row of changedBuckets) {
 		statements.push(
@@ -900,5 +933,5 @@ export async function watchErrors(
 	}
 	await db.batch(statements);
 	const alerted = await deliverAlerts(db, at, brand.name, alert);
-	return { ran: true, findings, alerted };
+	return { ran: true, findings, alerted, ...(unconfirmed ? { unconfirmed } : {}) };
 }

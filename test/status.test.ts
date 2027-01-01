@@ -1283,20 +1283,65 @@ describe("the error watch", () => {
 		expect((await first).alerted).toEqual(["http-visitor:track.test"]);
 	});
 
-	it("keeps an interrupted send reserved for reconciliation", async () => {
+	/** A watch whose run is cut off while its mail is under way, so nothing is noted after it. */
+	async function cutOff(at: number) {
+		const started = Promise.withResolvers<void>();
+		void watchErrors(watchEnv(), at, () => {
+			started.resolve();
+			return new Promise(() => {});
+		});
+		await started.promise;
+	}
+
+	it("sends an alert again when the run sending it was cut off", async () => {
+		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });
+		await cutOff(Q);
+		const { sent, watch } = watcher();
+		expect((await watch(Q + WINDOW_MS)).alerted).toEqual(["http-visitor:track.test"]);
+		expect(sent).toHaveLength(1);
+		expect(await rows("SELECT sent_at, send_claim FROM error_alert")).toEqual([
+			{ sent_at: Q + WINDOW_MS, send_claim: null },
+		]);
+	});
+
+	it("gives an alert up after two cut-off runs, says so, and mails the key's next one", async () => {
+		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });
+		await cutOff(Q);
+		await cutOff(Q + WINDOW_MS);
+		const at = Q + 2 * WINDOW_MS;
+		await analytics({ hosts: { "track.test": 90 }, failed: { "track.test": { 500: 30 } }, at });
+		const { sent, watch } = watcher();
+		const report = await watch(at);
+		expect(report).toMatchObject({ alerted: ["http-visitor:track.test"], unconfirmed: 1 });
+		expect(sent.map(({ text }) => text.split("\n")[0])).toEqual([
+			expect.stringContaining("30 of 90 requests"),
+		]);
+		expect((await watch(at + WINDOW_MS)).unconfirmed).toBeUndefined();
+		expect(sent).toHaveLength(1);
+	});
+
+	it("sends an alert held by a claim from before claims carried their time", async () => {
 		await env.DB.prepare(
 			`INSERT INTO error_alert (key, window_end, errors, total, text, retry_until, send_claim)
-				VALUES ('http-visitor:track.test', ?1, 12, 100, 'Earlier alert', ?2, 'interrupted')`,
+				VALUES ('http-visitor:track.test', ?1, 12, 100, 'Earlier alert', ?2, ?3)`,
 		)
-			.bind(Q - LAG_MS - WINDOW_MS, Q + ALERT_RETRY_MS)
+			.bind(Q - LAG_MS - WINDOW_MS, Q + ALERT_RETRY_MS, crypto.randomUUID())
 			.run();
-		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });
-		const send = vi.fn(async () => {});
-		expect((await watchErrors(watchEnv(), Q, send)).alerted).toEqual([]);
-		expect(send).not.toHaveBeenCalled();
-		expect(
-			await rows("SELECT text, sent_at FROM error_alert WHERE send_claim IS NOT NULL"),
-		).toEqual([{ text: "Earlier alert", sent_at: null }]);
+		await analytics({});
+		const { sent, watch } = watcher();
+		expect((await watch(Q)).alerted).toEqual(["http-visitor:track.test"]);
+		expect(sent[0]?.text).toContain("Earlier alert");
+	});
+
+	it.each([
+		["no viewer", {}],
+		["no account", { viewer: { accounts: [], zones: [{ all: [], failed: [] }] } }],
+		["no zone", { viewer: { accounts: [{}], zones: [] } }],
+	])("takes an analytics answer with %s for a failed read, not for no errors", async (_, data) => {
+		await answer(GRAPHQL, { body: JSON.stringify({ data, errors: null }) });
+		const { sent, watch } = watcher();
+		expect((await watch(Q)).alerted).toEqual(["watch"]);
+		expect(sent[0]?.text).toContain("answered without the account or the zone");
 	});
 });
 

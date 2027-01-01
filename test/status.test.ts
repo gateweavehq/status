@@ -1843,6 +1843,98 @@ describe("the page", () => {
 		}
 	});
 
+	it("answers a new minute at once from a snapshot under 90 seconds old, and reads behind it", async () => {
+		const firstAt = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(firstAt);
+		const visit = async (path = "/") => {
+			const context = createExecutionContext();
+			const response = await worker.fetch(new Request(`https://status.test${path}`), env, context);
+			return { response, done: () => waitOnExecutionContext(context) };
+		};
+		const original = env.DB.batch.bind(env.DB);
+		let reads = 0;
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const first = await visit();
+		await first.done();
+		const batch = vi.spyOn(env.DB, "batch").mockImplementation(async (statements) => {
+			reads++;
+			await held;
+			return original(statements);
+		});
+		try {
+			clock.mockReturnValue(firstAt + MINUTE);
+			// The database has not answered, and the page has.
+			const next = await visit();
+			const again = await visit();
+			expect(next.response.status).toBe(200);
+			expect(again.response.headers.get("x-status-generated-at")).toBe(
+				new Date(firstAt).toISOString(),
+			);
+			expect(again.response.headers.get("cache-control")).toBe("public, max-age=5");
+			expect(again.response.headers.has("x-status-snapshot")).toBe(false);
+			release();
+			await Promise.all([next.done(), again.done()]);
+			expect(reads).toBeGreaterThan(0);
+			// What was read behind them is this minute's answer.
+			const after = await visit();
+			await after.done();
+			expect(after.response.headers.get("x-status-generated-at")).toBe(
+				new Date(firstAt + MINUTE).toISOString(),
+			);
+		} finally {
+			release();
+			batch.mockRestore();
+			clock.mockRestore();
+		}
+	});
+
+	it("answers a setting set wrong as itself, not from a fresh snapshot", async () => {
+		const firstAt = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(firstAt);
+		const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const visit = async (on: Env) => {
+			const context = createExecutionContext();
+			const response = await worker.fetch(new Request("https://status.test/"), on, context);
+			await waitOnExecutionContext(context);
+			return response;
+		};
+		try {
+			expect((await visit(env)).status).toBe(200);
+			clock.mockReturnValue(firstAt + MINUTE);
+			const wrong = { ...env, SERVICES: "[]" } as unknown as Env;
+			expect((await visit(wrong)).status).toBe(500);
+		} finally {
+			spy.mockRestore();
+			clock.mockRestore();
+		}
+	});
+
+	it("reads first when the snapshot is 90 seconds old, and keeps a press on the pause link", async () => {
+		const firstAt = Math.floor(Date.now() / MINUTE) * MINUTE + 1000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(firstAt);
+		const visit = async (path: string) => {
+			const context = createExecutionContext();
+			const response = await worker.fetch(new Request(`https://status.test${path}`), env, context);
+			await waitOnExecutionContext(context);
+			return response;
+		};
+		try {
+			await visit("/?refresh=off");
+			clock.mockReturnValue(firstAt + MINUTE);
+			const quick = await visit("/?refresh=off");
+			expect(quick.headers.get("set-cookie")).toContain("refresh=off");
+			const late = firstAt + MINUTE + 90_000;
+			clock.mockReturnValue(late);
+			const slow = await visit("/?refresh=off");
+			expect(slow.headers.get("x-status-generated-at")).toBe(new Date(late).toISOString());
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
 	it("keeps the minute's answer until the cron writes a newer one", async () => {
 		const empty = await page();
 		expect(await empty.text()).toContain("Not checked yet");

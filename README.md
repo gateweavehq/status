@@ -78,14 +78,14 @@ both that the page is down and that the checks behind it stopped.
 
 Requirements: Node.js 26 and Bun 1.5.0.
 
-| Command                         | Purpose                                                           |
-| ------------------------------- | ----------------------------------------------------------------- |
-| `bun install --frozen-lockfile` | Install the exact versions in `bun.lock`                          |
-| `bun run audit:dependencies`    | Check advisories against the dependency policy                    |
-| `bun run verify`                | Lint, check types and test with [Node and Bun](docs/bun.md)       |
-| `bun run dev`                   | Run locally. Add `--test-scheduled` to run a scheduled check      |
-| `bun run deploy`                | Apply migrations and deploy your own copy                         |
-| `bun run deploy:cloud`          | Apply migrations and deploy Gateweave Cloud's `cloud` environment |
+| Command                         | Purpose                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `bun install --frozen-lockfile` | Install the exact versions in `bun.lock`                                                         |
+| `bun run audit:dependencies`    | Check advisories against the dependency policy                                                   |
+| `bun run verify`                | Lint, check types and test with [Node and Bun](docs/bun.md)                                      |
+| `bun run dev`                   | Run locally. Checks run only when asked: start with `--test-scheduled`, then open `/__scheduled` |
+| `bun run deploy`                | Apply migrations and deploy your own copy                                                        |
+| `bun run deploy:cloud`          | Apply migrations and deploy Gateweave Cloud's `cloud` environment                                |
 
 Before the first `bun run dev`, and after a new migration, create the local database's tables:
 

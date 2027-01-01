@@ -53,6 +53,13 @@ function headline(data: StatusData): string {
 		if (named.length === 1 && named[0]) return `${named[0].name} is ${status}`;
 		if (named.length > 1) return `${nameList.format(named.map((s) => s.name))} are ${status}`;
 	}
+	// Right after a deploy nothing has been checked yet: that is not checks that stopped.
+	if (
+		data.status === "unknown" &&
+		data.services.every((s) => s.status !== "unknown" || s.checkedAt === null)
+	) {
+		return "Not checked yet";
+	}
 	return HEADLINE[data.status];
 }
 

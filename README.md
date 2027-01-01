@@ -54,8 +54,8 @@ which runs this code.
   `status-incident:<id>`, and a retry that may follow a lost answer looks for the issue by its title
   before making another. Filing comes after the alert and never holds it back or fails the run: a
   filing or comment that fails is tried again with a growing wait (a minute, up to half an hour),
-  for three days, then given up and logged once. It needs the settings below. Incidents from before
-  they were turned on are not filed.
+  for three days, then given up and logged once. It needs the settings below. When you turn them
+  on, incidents from the last three days are filed too, ended ones included. Older ones are not.
 - **Manual entries** are posted to the signed `/api/manual` endpoint with the `MANUAL_KEY` secret:
   a manual incident makes its service down until it is ended, and a maintenance window is shown for
   its planned time without changing the health. Manual incidents alert as incidents do; maintenance
@@ -86,6 +86,12 @@ Requirements: Node.js 26 and Bun 1.5.0.
 | `bun run dev`                   | Run locally. Add `--test-scheduled` to run a scheduled check      |
 | `bun run deploy`                | Apply migrations and deploy your own copy                         |
 | `bun run deploy:cloud`          | Apply migrations and deploy Gateweave Cloud's `cloud` environment |
+
+Before the first `bun run dev`, and after a new migration, create the local database's tables:
+
+```sh
+bun run wrangler d1 migrations apply DB --local --env=
+```
 
 See [architecture](docs/architecture.md) for how checks and incidents work, and
 [self-hosting](docs/self-hosting.md) for running your own copy.

@@ -1,6 +1,6 @@
 # Running Status with Bun
 
-Use Bun 1.5.0 and Node.js 24. Install once in a clean checkout, then use the same commands as CI.
+Use Bun 1.5.0 and Node.js 26. Install once in a clean checkout, then use the same commands as CI.
 
 ```sh
 bun install --frozen-lockfile

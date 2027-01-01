@@ -11,7 +11,7 @@ environment.
 ## What you need
 
 - A Cloudflare account, and a domain on it for the page.
-- Node.js 24 and Bun 1.5.0.
+- Node.js 26 and Bun 1.5.0.
 - Optional: Cloudflare Email Sending on a domain you own, for email alerts.
 - Optional: a Track workspace and an agent member's key, for incident issues.
 
@@ -51,19 +51,19 @@ environment.
 
 Plain settings go in `vars` in `wrangler.jsonc`. Only `SERVICES` is required.
 
-| Setting            | What                                                                                                  | Without it                            |
-| ------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `SERVICES`         | The services to check, below                                                                          | The Worker does not run               |
-| `PAGE_NAME`        | The page's name: its title, heading and what alerts and issues sign with                              | "Status"                              |
-| `PAGE_DESCRIPTION` | The page's description, for search results and link previews                                          | A neutral sentence                    |
-| `PAGE_URL`         | The page's own address. Alerts and issues link to it and the checks' user agent names it              | No link, user agent `StatusMonitor/1` |
-| `HOME_URL`         | Where the heading and the footer link, such as your site                                              | No link                               |
-| `ALERT_FROM`       | The sender of alert email, such as `Status <status@example.com>`; its address must be in `send_email` | No email                              |
-| `ERROR_WATCH`      | The error watch, below                                                                                | Off                                   |
-| `TRACK_URL`        | Track's address, such as `https://track.example.com`                                                  | Nothing is filed                      |
-| `TRACK_WORKSPACE`  | The Track workspace's slug                                                                            | Nothing is filed                      |
-| `TRACK_TEAM`       | The Track team's key for issues, unless a service names a `team`                                      | Nothing is filed                      |
-| `TRACK_LABELS`     | Label names for each issue, comma-separated; they must exist                                          | No labels                             |
+| Setting            | What                                                                                                                          | Without it                            |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `SERVICES`         | The services to check, below                                                                                                  | The Worker does not run               |
+| `PAGE_NAME`        | The page's name: its title, heading and what alerts and issues sign with                                                      | "Status"                              |
+| `PAGE_DESCRIPTION` | The page's description, for search results and link previews                                                                  | A neutral sentence                    |
+| `PAGE_URL`         | The page's own address. Alerts and issues link to it and the checks' user agent names it                                      | No link, user agent `StatusMonitor/1` |
+| `HOME_URL`         | Where the heading and the footer link, such as your site                                                                      | No link                               |
+| `ALERT_FROM`       | The sender of alert email, such as `Status <status@example.com>`; its address must be in `send_email`. Needed with `ALERT_TO` | No alert email; each run logs it      |
+| `ERROR_WATCH`      | The error watch, below                                                                                                        | Off                                   |
+| `TRACK_URL`        | Track's address, such as `https://track.example.com`                                                                          | Nothing is filed                      |
+| `TRACK_WORKSPACE`  | The Track workspace's slug                                                                                                    | Nothing is filed                      |
+| `TRACK_TEAM`       | The Track team's key for issues, unless a service names a `team`                                                              | Nothing is filed                      |
+| `TRACK_LABELS`     | Label names for each issue, comma-separated; they must exist                                                                  | No labels                             |
 
 ## Secrets
 

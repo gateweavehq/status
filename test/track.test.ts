@@ -377,9 +377,10 @@ describe("filing an incident in Track", () => {
 		expect(track.comments).toEqual([]);
 
 		await control("/__reset");
-		const back = await run(T0 + 4 * MINUTE, track);
+		await run(T0 + 4 * MINUTE, track);
+		const back = await run(T0 + 5 * MINUTE, track);
 		expect(back.track).toMatchObject({ noted: 1, failed: 0 });
-		await run(T0 + 5 * MINUTE, track);
+		await run(T0 + 6 * MINUTE, track);
 		expect(track.comments).toEqual([
 			{
 				key: "OPS-1",
@@ -388,7 +389,7 @@ describe("filing an incident in Track", () => {
 		]);
 		expect(track.calls.map((c) => c.name)).toEqual(["create_issue", "add_comment"]);
 		expect(await rows("SELECT track_closed_noted_at FROM incident")).toEqual([
-			{ track_closed_noted_at: T0 + 4 * MINUTE },
+			{ track_closed_noted_at: T0 + 5 * MINUTE },
 		]);
 	});
 
@@ -397,6 +398,7 @@ describe("filing an incident in Track", () => {
 		await outage(track);
 		track.failing = 503;
 		await control("/__reset");
+		await run(T0 + 3 * MINUTE, track);
 		expect((await run(T0 + 4 * MINUTE, track)).track).toMatchObject({ noted: 0, failed: 1 });
 		track.failing = undefined;
 		expect((await run(T0 + 5 * MINUTE, track)).track).toMatchObject({ noted: 1, failed: 0 });
@@ -406,6 +408,22 @@ describe("filing an incident in Track", () => {
 		const late = await run(T0 + 14 * MINUTE, track);
 		expect(late.track).toMatchObject({ filed: 1, noted: 1 });
 		expect(track.comments.at(-1)?.key).toBe("OPS-2");
+	});
+
+	it("comments on the issue of a service that is taken off the list while down", async () => {
+		const track = fakeTrack();
+		await outage(track);
+		const services = servicesOf(env.SERVICES).filter((service) => service.id !== "track");
+		await tick({ ...monitorEnv(), SERVICES: services }, T0 + 3 * MINUTE, {
+			send: track.send,
+			retryAfter: 0,
+		});
+		expect(track.comments).toEqual([
+			{
+				key: "OPS-1",
+				body: "track is no longer checked: it was taken off the list at 2026-11-12 14:03 UTC, after down for 2 min. Whether it works now is not known.",
+			},
+		]);
 	});
 
 	it("gives up after three days, once", async () => {

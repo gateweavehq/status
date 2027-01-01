@@ -454,7 +454,8 @@ describe("its checks", () => {
 		]);
 
 		await control("/__reset");
-		await runs(on, T0 + 11 * MINUTE, 5, { send });
+		// Two passing checks, five minutes apart: the outage ended at the first.
+		await runs(on, T0 + 11 * MINUTE, 10, { send });
 		expect(box.sent.map((m) => m.subject)).toEqual(["Zebra jobs is down", "Zebra jobs is back up"]);
 		expect(await rows("SELECT service, ended_at FROM incident")).toEqual([
 			{ service: "nightly-jobs", ended_at: T0 + 15 * MINUTE },

@@ -253,7 +253,10 @@ describe("the monitor", () => {
 		expect(box.sent).toHaveLength(1);
 
 		await control("/__reset");
-		const back = await run(T0 + 4 * MINUTE, box);
+		// One passing check does not end it.
+		expect((await run(T0 + 4 * MINUTE, box)).changes).toEqual([]);
+		expect(box.sent).toHaveLength(1);
+		const back = await run(T0 + 5 * MINUTE, box);
 		expect(back.changes).toEqual([{ service: "track", to: "up", at: T0 + 4 * MINUTE }]);
 		expect(await rows("SELECT ended_at FROM incident")).toEqual([{ ended_at: T0 + 4 * MINUTE }]);
 		expect(box.sent.map((m) => m.subject)).toEqual(["Track is down", "Track is back up"]);
@@ -262,8 +265,39 @@ describe("the monitor", () => {
 			{ service: "site", failures: 0 },
 			{ service: "track", failures: 3 },
 		]);
-		await run(T0 + 5 * MINUTE, box);
+		await run(T0 + 6 * MINUTE, box);
 		expect(box.sent).toHaveLength(2);
+	});
+
+	it("keeps one outage open while checks fail and pass in turn", async () => {
+		const box = mailbox();
+		await answer(TRACK, { status: 503 });
+		await runs(T0, 2, box);
+		for (let i = 2; i < 11; i += 3) {
+			await control("/__reset");
+			await run(T0 + i * MINUTE, box);
+			await answer(TRACK, { status: 503 });
+			await runs(T0 + (i + 1) * MINUTE, 2, box);
+		}
+		expect(box.sent.map((m) => m.subject)).toEqual(["Track is down"]);
+		expect(await rows("SELECT ended_at FROM incident")).toEqual([{ ended_at: null }]);
+	});
+
+	it("sends one summary of the outages that ended while ALERT_TO was not set", async () => {
+		await answer(TRACK, { status: 503 });
+		await answer(SITE, { status: 503 });
+		await runs(T0, 2);
+		await control("/__reset");
+		await runs(T0 + 2 * MINUTE, 2);
+
+		const box = mailbox();
+		expect((await run(T0 + 4 * MINUTE, box)).alerts).toEqual({ sent: 1, failed: 0 });
+		expect(box.sent.map((m) => m.subject)).toEqual([
+			"2 incidents ended before they could be mailed",
+		]);
+		expect(box.sent[0]?.text).toContain("down from 14:00 UTC on 12 Nov 2026, for 2 min");
+		await run(T0 + 5 * MINUTE, box);
+		expect(box.sent).toHaveLength(1);
 	});
 
 	it("tries an alert that couldn't go again, and tells an outage that ended before it went once", async () => {
@@ -274,13 +308,14 @@ describe("the monitor", () => {
 		expect((await run(T0 + MINUTE, box)).alerts).toEqual({ sent: 0, failed: 1 });
 
 		await control("/__reset");
+		await run(T0 + 2 * MINUTE);
 		box.failing = false;
-		expect((await run(T0 + 2 * MINUTE, box)).alerts).toEqual({ sent: 1, failed: 0 });
+		expect((await run(T0 + 3 * MINUTE, box)).alerts).toEqual({ sent: 1, failed: 0 });
 		expect(box.sent.map((m) => m.subject)).toEqual(["Track was down for 2 min"]);
 		expect(await rows("SELECT alerted_at, resolved_alerted_at FROM incident")).toEqual([
-			{ alerted_at: T0 + 2 * MINUTE, resolved_alerted_at: T0 + 2 * MINUTE },
+			{ alerted_at: T0 + 3 * MINUTE, resolved_alerted_at: T0 + 3 * MINUTE },
 		]);
-		await run(T0 + 3 * MINUTE, box);
+		await run(T0 + 4 * MINUTE, box);
 		expect(box.sent).toHaveLength(1);
 	});
 
@@ -503,7 +538,7 @@ describe("a service that is no longer set up", () => {
 	const incidents = () =>
 		rows("SELECT ended_at, resolved_alerted_at, track_gave_up_at FROM incident");
 
-	it("has its open outage ended quietly, and starts as up when it is put back", async () => {
+	it("has its open outage ended with one mail, and starts as up when it is put back", async () => {
 		const box = mailbox();
 		const now = Date.now() - (Date.now() % MINUTE) - 10 * MINUTE;
 		await answer(TRACK, { status: 503 });
@@ -517,10 +552,25 @@ describe("a service that is no longer set up", () => {
 		expect(await incidents()).toEqual([
 			{ ended_at: later, resolved_alerted_at: later, track_gave_up_at: later },
 		]);
-		expect(box.sent).toHaveLength(mails);
+		expect(box.sent).toHaveLength(mails + 1);
+		expect(box.sent.at(-1)?.subject).toBe("track is no longer checked");
 
 		await runs(later + MINUTE, 2, box);
 		expect(await incidents()).toHaveLength(2);
+	});
+
+	it("ends quietly when it was last checked long ago", async () => {
+		const box = mailbox();
+		const now = Date.now() - (Date.now() % MINUTE) - 10 * MINUTE;
+		await answer(TRACK, { status: 503 });
+		await runs(now, 2, box);
+		const mails = box.sent.length;
+		await tick(
+			{ ...without(), EMAIL: box.binding, ALERT_TO: "owner@example.com" },
+			now + 2 * 24 * 60 * MINUTE,
+			{ retryAfter: 0 },
+		);
+		expect(box.sent).toHaveLength(mails);
 	});
 
 	it("is left open while a list of services cannot be read", async () => {
@@ -1339,7 +1389,7 @@ describe("the error watch", () => {
 		const { sent, state, watch } = watcher();
 		await analytics({ hosts: { "track.test": 20 }, failed: { "track.test": { 500: 20 } } });
 		state.refuse = true;
-		expect((await watch(Q)).alerted).toEqual([]);
+		expect(await watch(Q)).toMatchObject({ alerted: [], failed: 1 });
 		state.refuse = false;
 		expect((await watch(Q + WINDOW_MS)).alerted).toEqual(["http-visitor:track.test"]);
 		expect(sent).toHaveLength(1);
@@ -1441,6 +1491,17 @@ describe("the error watch", () => {
 		});
 		await started.promise;
 	}
+
+	it("counts an alert given up after three days of failed sends, once", async () => {
+		const { state, watch } = watcher();
+		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });
+		state.refuse = true;
+		await watch(Q);
+		const later = Q + ALERT_RETRY_MS + WINDOW_MS;
+		await analytics({ at: later });
+		expect((await watch(later)).gaveUp).toBe(1);
+		expect((await watch(later + WINDOW_MS)).gaveUp).toBeUndefined();
+	});
 
 	it("sends an alert again when the run sending it was cut off", async () => {
 		await analytics({ hosts: { "track.test": 100 }, failed: { "track.test": { 500: 12 } } });

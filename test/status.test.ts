@@ -2127,6 +2127,28 @@ describe("the page", () => {
 		expect(await stopped.text()).toBe("The checks have stopped: the last ran 10 min ago.");
 	});
 
+	it("says on /api/fresh what it gave up lately, where alert mail is set up, and only there", async () => {
+		await run(Date.now() - MINUTE);
+		const long = Date.now() - 5 * 24 * 60 * MINUTE;
+		await env.DB.prepare(
+			"INSERT INTO incident (service, started_at, ended_at, error, kind) VALUES ('site', ?1, ?2, 'Down.', 'down')",
+		)
+			.bind(long, long + MINUTE)
+			.run();
+		// A page without alert mail never sent one, so it gave none up: its answer is as before.
+		expect(await (await page("/api/fresh")).text()).toMatch(/^Checked \d+ min ago\.$/);
+
+		const mailed = { ...env, ALERT_TO: "owner@example.com", EMAIL: { send: async () => ({}) } };
+		const answer = await worker.fetch(
+			new Request("https://status.test/api/fresh"),
+			mailed as unknown as typeof env,
+		);
+		expect(answer.status).toBe(200);
+		expect(await answer.text()).toMatch(
+			/^Checked \d+ min ago\. Given up after three days of tries, in the last 30 days: 1 alert mail\.$/,
+		);
+	});
+
 	it("escapes what it shows", async () => {
 		// A name no real setting has, to show it can't reach the page as markup.
 		const named = { ...env, SERVICES: [{ id: "x", name: "<b>X</b>", url: "https://x.test/" }] };

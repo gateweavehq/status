@@ -1,4 +1,4 @@
-import { sendMail } from "./alerts";
+import { ALERT_RETRY_MS, mailOf, sendMail } from "./alerts";
 import { ConfigError } from "./config";
 import { watchErrors } from "./errors";
 import { postManual } from "./manual";
@@ -6,7 +6,8 @@ import { tick } from "./monitor";
 import { FAVICON } from "./page";
 import { lastCheckAt, STALE_MS } from "./status";
 import { cachedStatus, PAGE_HEADERS, statusCacheHost, writeStatusCache } from "./status-cache";
-import { duration, MINUTE } from "./time";
+import { DAY, duration, MINUTE } from "./time";
+import { trackOf } from "./track";
 
 /** The pause lasts until the person resumes; nothing else is kept in it. */
 const PAUSE_COOKIE = "refresh=off";
@@ -67,6 +68,45 @@ async function catchConfigError(answer: Promise<Response>): Promise<Response> {
 	}
 }
 
+/** How far back `/api/fresh` counts what was given up. */
+const GIVEN_UP_WINDOW = 30 * DAY;
+
+/**
+ * What was given up lately, in words, or nothing: alert mails never sent within their three days,
+ * and incidents never filed in Track. Only for what is set up, so a page without alert mail or
+ * Track answers as before. Counts only: no service is named where anybody can read it.
+ */
+async function givenUpLately(env: Env, now: number): Promise<string | undefined> {
+	let mails = false;
+	try {
+		mails = Boolean(mailOf(env) && env.EMAIL);
+	} catch {
+		mails = false;
+	}
+	const filings = Boolean(trackOf(env));
+	if (!mails && !filings) return undefined;
+	const counts = await env.DB.prepare(
+		`SELECT
+			COALESCE(SUM(kind <> 'maintenance' AND COALESCE(ended_at, started_at) < ?1
+				AND (alerted_at IS NULL OR (ended_at IS NOT NULL AND resolved_alerted_at IS NULL))), 0) AS mails,
+			COALESCE(SUM(track_gave_up_at >= ?2), 0) AS filings
+		FROM incident WHERE COALESCE(ended_at, started_at) >= ?2`,
+	)
+		.bind(now - ALERT_RETRY_MS, now - GIVEN_UP_WINDOW)
+		.first<{ mails: number; filings: number }>();
+	const parts = [
+		...(mails && counts?.mails
+			? [`${counts.mails} alert mail${counts.mails === 1 ? "" : "s"}`]
+			: []),
+		...(filings && counts?.filings
+			? [`${counts.filings} Track filing${counts.filings === 1 ? "" : "s"}`]
+			: []),
+	];
+	return parts.length > 0
+		? `Given up after three days of tries, in the last 30 days: ${parts.join(", ")}.`
+		: undefined;
+}
+
 export default {
 	async fetch(request, env, ctx?: ExecutionContext) {
 		const url = new URL(request.url);
@@ -98,12 +138,14 @@ export default {
 				const now = Date.now();
 				const at = await lastCheckAt(env);
 				const fresh = at !== null && now - at <= STALE_MS;
-				const text =
+				const said =
 					at === null
 						? "No check has run yet."
 						: fresh
 							? `Checked ${duration(now - at)} ago.`
 							: `The checks have stopped: the last ran ${duration(now - at)} ago.`;
+				const given = await givenUpLately(env, now);
+				const text = given ? `${said} ${given}` : said;
 				return new Response(text, {
 					status: fresh ? 200 : 503,
 					headers: {

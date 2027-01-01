@@ -54,7 +54,7 @@ which runs this code.
   `status-incident:<id>`, and a retry that may follow a lost answer looks for the issue by its title
   before making another. Filing comes after the alert and never holds it back or fails the run: a
   filing or comment that fails is tried again with a growing wait (a minute, up to half an hour),
-  for three days, then given up and logged once. When Track answers that it has no issue under the
+  for three days, then given up, logged once, and told once by alert mail when that is set up. When Track answers that it has no issue under the
   kept key (it was deleted or moved there), the key is forgotten, that is logged, and the ended
   incident is not filed again. It needs the settings below. When you turn them
   on, incidents from the last three days are filed too, ended ones included. Older ones are not.
@@ -76,7 +76,9 @@ It runs on Cloudflare, like what it checks, so it can't report an outage of Clou
 reports the failures of one product: a bad deploy, a broken database, an expired certificate.
 For the rest, point a monitor outside Cloudflare at `/api/fresh`: it answers 200 while the checks
 run and 503 once none has run for five minutes, to `GET` and `HEAD` alike, so the monitor learns
-both that the page is down and that the checks behind it stopped.
+both that the page is down and that the checks behind it stopped. Its text also counts the alert
+mails and Track filings given up after three days of tries in the last 30 days, where those are set
+up, without naming a service.
 
 ## Running it
 

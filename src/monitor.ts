@@ -1,4 +1,4 @@
-import { type AlertEnv, sendAlerts } from "./alerts";
+import { type AlertEnv, mailOf, sendAlerts, sendMail } from "./alerts";
 import { userAgentOf } from "./brand";
 import { type CheckResult, check, OPEN_REQUESTS, SLOW_MS, turns } from "./check";
 import { ConfigError, hiddenServicesOf, type Service, servicesOf } from "./config";
@@ -190,6 +190,45 @@ export interface TickReport {
 	 * `HIDDEN_SERVICES[2].binding`: they weren't checked, the others were.
 	 */
 	bindingErrors?: string[];
+}
+
+/**
+ * Incidents that could not be filed in Track for three days are given up on once: told once by
+ * mail, when mail is set up, so that they are not dropped with only a log line. A mail that fails
+ * is logged; they are not filed or mailed again.
+ */
+async function tellTrackGaveUp(
+	env: MonitorEnv,
+	services: Pick<Service, "id" | "name">[],
+	track: TrackReport,
+): Promise<void> {
+	const given = track.gaveUpOf ?? [];
+	if (given.length === 0) return;
+	try {
+		if (!mailOf(env) || !env.EMAIL) return;
+	} catch {
+		return;
+	}
+	const nameOf = (id: string) => services.find((service) => service.id === id)?.name ?? id;
+	const lines = given.map(
+		({ service, startedAt }) =>
+			`- ${nameOf(service)}, from ${new Date(startedAt).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+	);
+	const count = given.length === 1 ? "An incident" : `${given.length} incidents`;
+	try {
+		await sendMail(
+			env,
+			`${count} could not be filed in Track`,
+			[
+				`Filing in Track was tried for three days and did not go through, so ${given.length === 1 ? "this is" : "these are"} not in Track:`,
+				lines.join("\n"),
+				"They stay on the status page. Check the Track settings and TRACK_KEY.",
+			].join("\n\n"),
+		);
+		track.gaveUpTold = true;
+	} catch {
+		console.error(JSON.stringify({ trackGaveUpMail: "failed" }));
+	}
 }
 
 /** A service binding as far as a check uses it. */
@@ -492,6 +531,7 @@ export async function tick(
 	);
 	// After the alerts, so Track being slow or down never holds an email back.
 	const track = await fileIncidents(env, services, at, send);
+	await tellTrackGaveUp(env, services, track);
 	if ("error" in mailed) throw mailed.error;
 	const { alerts } = mailed;
 	return { at, skipped: false, results, changes, alerts, track, ...unread };
